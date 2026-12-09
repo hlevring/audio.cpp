@@ -129,10 +129,25 @@ void parse_topology(const Value & meta, LanguageModel & model) {
     }
 }
 
-void parse_frontend(const Value & meta, LanguageModel & model) {
+void parse_frontend(const Value & meta, const BackboneConfig & backbone, LanguageModel & model) {
     const auto * frontend = meta.find("frontend");
     if (frontend == nullptr) {
-        throw std::runtime_error("nyra forced aligner supports the multilingual models only (meta.json has no frontend)");
+        // The English WavLM models: one WavLM-large layer, no dither or wave
+        // normalisation, 0.24 s lead pad dropped after the 10 ms upsampling.
+        const auto * layer = meta.find("wavlm_layer");
+        if (layer == nullptr || backbone.kind != BackboneKind::Wavlm) {
+            throw std::runtime_error(
+                "nyra forced aligner meta.json without frontend needs wavlm_layer and a WavLM backbone");
+        }
+        model.frontend.layers = {layer->as_i64()};
+        model.frontend.dither = 0.0F;
+        model.frontend.lead_pad_samples = 12 * kHopSamples;
+        model.frontend.wave_norm = false;
+        model.frontend.upsample_with_pad = true;
+        return;
+    }
+    if (backbone.kind != BackboneKind::Wav2Vec2) {
+        throw std::runtime_error("nyra forced aligner meta.json frontend needs the XLS-R (wav2vec2) backbone");
     }
     for (const auto & layer : frontend->require("layers").as_array()) {
         model.frontend.layers.push_back(layer.as_i64());
@@ -216,10 +231,18 @@ void parse_transition_model(const std::string & code, const assets::TensorSource
             classes = std::max<int64_t>(classes, state.pdf_class + 1);
         }
     }
-    if (static_cast<int64_t>(table.size()) != phones * phones * phones * classes) {
-        throw std::runtime_error("nyra forced aligner pdf_table size does not match phones^3 x pdf classes");
+    // The table may stop before trailing disambiguation phones (#0, #1), which
+    // never occur in an alignment graph.
+    int64_t table_phones = 0;
+    while (classes > 0 && (table_phones + 1) * (table_phones + 1) * (table_phones + 1) * classes <=
+                              static_cast<int64_t>(table.size())) {
+        ++table_phones;
     }
-    model.table_phones = phones;
+    if (table_phones == 0 || table_phones > phones ||
+        static_cast<int64_t>(table.size()) != table_phones * table_phones * table_phones * classes) {
+        throw std::runtime_error("nyra forced aligner pdf_table size is not (phones)^3 x pdf classes");
+    }
+    model.table_phones = table_phones;
     model.table_classes = classes;
     model.pdf_table.resize(table.size());
     std::transform(table.begin(), table.end(), model.pdf_table.begin(), [&](int64_t pdf) {
@@ -383,59 +406,85 @@ std::string normalize_language_code(const std::string & language) {
     return dash == std::string::npos ? out : out.substr(0, dash);
 }
 
-modules::Wav2Vec2EncoderConfig parse_backbone_config(const Value & config) {
-    if (config.require("model_type").as_string() != "wav2vec2") {
-        throw std::runtime_error("nyra forced aligner backbone must be model_type=wav2vec2");
+BackboneConfig parse_backbone_config(const Value & config) {
+    const std::string model_type = config.require("model_type").as_string();
+    if (model_type != "wav2vec2" && model_type != "wavlm") {
+        throw std::runtime_error("nyra forced aligner backbone must be model_type=wav2vec2 or wavlm, got " + model_type);
     }
-    modules::Wav2Vec2EncoderConfig out;
-    out.hidden_size = config.require("hidden_size").as_i64();
-    out.intermediate_size = config.require("intermediate_size").as_i64();
-    out.num_hidden_layers = config.require("num_hidden_layers").as_i64();
-    out.output_hidden_layer = out.num_hidden_layers;
-    out.num_attention_heads = config.require("num_attention_heads").as_i64();
-    out.num_conv_pos_embeddings = config.require("num_conv_pos_embeddings").as_i64();
-    out.num_conv_pos_embedding_groups = config.require("num_conv_pos_embedding_groups").as_i64();
-    out.layer_norm_eps = config.require("layer_norm_eps").as_f32();
-    out.conv_dim.clear();
-    out.conv_kernel.clear();
-    out.conv_stride.clear();
-    for (const auto & v : config.require("conv_dim").as_array()) {
-        out.conv_dim.push_back(v.as_i64());
-    }
-    for (const auto & v : config.require("conv_kernel").as_array()) {
-        out.conv_kernel.push_back(v.as_i64());
-    }
-    for (const auto & v : config.require("conv_stride").as_array()) {
-        out.conv_stride.push_back(v.as_i64());
-    }
-    if (out.conv_dim.empty() || out.conv_dim.size() != out.conv_kernel.size() ||
-        out.conv_dim.size() != out.conv_stride.size()) {
+    const auto read_list = [&config](const char * key) {
+        std::vector<int64_t> values;
+        for (const auto & v : config.require(key).as_array()) {
+            values.push_back(v.as_i64());
+        }
+        return values;
+    };
+    const auto conv_dim = read_list("conv_dim");
+    const auto conv_kernel = read_list("conv_kernel");
+    const auto conv_stride = read_list("conv_stride");
+    if (conv_dim.empty() || conv_dim.size() != conv_kernel.size() || conv_dim.size() != conv_stride.size()) {
         throw std::runtime_error("nyra forced aligner backbone conv_dim/conv_kernel/conv_stride must be equally sized");
     }
     int64_t hop = 1;
     int64_t receptive = 1;
-    for (size_t i = 0; i < out.conv_kernel.size(); ++i) {
-        receptive += (out.conv_kernel[i] - 1) * hop;
-        hop *= out.conv_stride[i];
+    for (size_t i = 0; i < conv_kernel.size(); ++i) {
+        receptive += (conv_kernel[i] - 1) * hop;
+        hop *= conv_stride[i];
     }
     if (hop != kHopSamples || receptive != kReceptiveField) {
         throw std::runtime_error("nyra forced aligner backbone must have a 320-sample hop and 400-sample receptive field");
     }
     const std::string norm = config.require("feat_extract_norm").as_string();
-    if (norm == "layer") {
-        out.feature_extractor_norm = modules::Wav2Vec2FeatureExtractorNorm::LayerNormEveryLayer;
-    } else if (norm == "group") {
-        out.feature_extractor_norm = modules::Wav2Vec2FeatureExtractorNorm::FirstLayerGroupNorm;
-    } else {
+    if (norm != "layer" && norm != "group") {
         throw std::runtime_error("nyra forced aligner backbone feat_extract_norm must be layer or group");
     }
     const bool stable = config.require("do_stable_layer_norm").as_bool();
-    out.encoder_layer_norm_order = stable ? modules::Wav2Vec2EncoderLayerNormOrder::PreNorm
+
+    BackboneConfig out;
+    out.hidden_size = config.require("hidden_size").as_i64();
+    out.num_hidden_layers = config.require("num_hidden_layers").as_i64();
+    if (model_type == "wavlm") {
+        out.kind = BackboneKind::Wavlm;
+        auto & wavlm = out.wavlm;
+        wavlm.hidden_size = out.hidden_size;
+        wavlm.intermediate_size = config.require("intermediate_size").as_i64();
+        wavlm.num_hidden_layers = out.num_hidden_layers;
+        wavlm.output_hidden_layer = out.num_hidden_layers;
+        wavlm.num_attention_heads = config.require("num_attention_heads").as_i64();
+        wavlm.num_buckets = config.require("num_buckets").as_i64();
+        wavlm.max_distance = config.require("max_bucket_distance").as_i64();
+        wavlm.num_conv_pos_embeddings = config.require("num_conv_pos_embeddings").as_i64();
+        wavlm.num_conv_pos_embedding_groups = config.require("num_conv_pos_embedding_groups").as_i64();
+        wavlm.conv_dim = conv_dim;
+        wavlm.conv_kernel = conv_kernel;
+        wavlm.conv_stride = conv_stride;
+        wavlm.layer_norm_eps = config.require("layer_norm_eps").as_f32();
+        wavlm.conv_feature_layer_norm = norm == "layer";
+        wavlm.transformer_layer_norm_first = stable;
+        // Hidden states below num_hidden_layers are the raw layer outputs, as
+        // in transformers; only the last one gets the encoder layer norm.
+        return out;
+    }
+    out.kind = BackboneKind::Wav2Vec2;
+    auto & w2v = out.wav2vec2;
+    w2v.hidden_size = out.hidden_size;
+    w2v.intermediate_size = config.require("intermediate_size").as_i64();
+    w2v.num_hidden_layers = out.num_hidden_layers;
+    w2v.output_hidden_layer = out.num_hidden_layers;
+    w2v.num_attention_heads = config.require("num_attention_heads").as_i64();
+    w2v.num_conv_pos_embeddings = config.require("num_conv_pos_embeddings").as_i64();
+    w2v.num_conv_pos_embedding_groups = config.require("num_conv_pos_embedding_groups").as_i64();
+    w2v.layer_norm_eps = config.require("layer_norm_eps").as_f32();
+    w2v.conv_dim = conv_dim;
+    w2v.conv_kernel = conv_kernel;
+    w2v.conv_stride = conv_stride;
+    w2v.feature_extractor_norm = norm == "layer" ? modules::Wav2Vec2FeatureExtractorNorm::LayerNormEveryLayer
+                                                 : modules::Wav2Vec2FeatureExtractorNorm::FirstLayerGroupNorm;
+    w2v.encoder_layer_norm_order = stable ? modules::Wav2Vec2EncoderLayerNormOrder::PreNorm
                                           : modules::Wav2Vec2EncoderLayerNormOrder::PostNorm;
-    out.apply_encoder_input_layer_norm = !stable;
+    w2v.apply_encoder_input_layer_norm = !stable;
     // The reference replaces the final layer norm by Identity: hidden state
     // max(layers) is the raw output of that transformer layer.
-    out.apply_final_layer_norm = false;
+    w2v.apply_final_layer_norm = false;
     return out;
 }
 
@@ -443,7 +492,7 @@ std::shared_ptr<const LanguageModel> load_language_model(
     const std::filesystem::path & language_dir,
     const std::string & code,
     const assets::TensorSource & weights,
-    int64_t backbone_hidden_size) {
+    const BackboneConfig & backbone) {
     auto model = std::make_shared<LanguageModel>();
     const auto meta = io::json::parse(read_file(language_dir / "meta.json"));
     model->language = code;
@@ -492,9 +541,9 @@ std::shared_ptr<const LanguageModel> load_language_model(
         model->filler_tags = {"[uh]", "[um]"};
     }
 
-    parse_frontend(meta, *model);
+    parse_frontend(meta, backbone, *model);
     parse_feature_chain(
-        meta, code, weights, backbone_hidden_size * static_cast<int64_t>(model->frontend.layers.size()), *model);
+        meta, code, weights, backbone.hidden_size * static_cast<int64_t>(model->frontend.layers.size()), *model);
     parse_gmm(code, weights, *model);
     if (meta.require("num_pdfs").as_i64() != model->num_pdfs) {
         throw std::runtime_error("nyra forced aligner num_pdfs does not match pdf_offsets");
@@ -552,7 +601,7 @@ std::shared_ptr<const LanguageModel> load_language_model(
         throw std::runtime_error("nyra forced aligner has no model for language '" + language + "'; available: " + available);
     }
     const auto language_dir = assets.resources.model_root() / it->second.path;
-    return load_language_model(language_dir, code, *assets.language_weights, assets.backbone_config.hidden_size);
+    return load_language_model(language_dir, code, *assets.language_weights, assets.backbone_config);
 }
 
 }  // namespace engine::community_models::nyra_forced_aligner

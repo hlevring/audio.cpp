@@ -3,6 +3,7 @@
 #include "engine/community_models/nyra_forced_aligner/model.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/modules/speech_encoders/wav2vec2_encoder.h"
+#include "engine/framework/modules/speech_encoders/wavlm_encoder.h"
 
 #include <cstdint>
 #include <memory>
@@ -41,20 +42,24 @@ void normalize_window(std::vector<float> & window);
 // model's feature chain, [target_frames, model.feature_dim]: linear x2
 // upsampling (align_corners=False), length fitted to target_frames by
 // truncation or repeating the last frame, then cmvn / linear ops. The first
-// linear op runs on up to `threads` CPU threads.
+// linear op runs on up to `threads` CPU threads. `lead_context` ([width]),
+// when given, is the 20 ms frame before frames_20ms[0]: the first 10 ms frame
+// then interpolates from it as if the sequence started earlier.
 std::vector<float> project_features(
     const std::vector<float> & frames_20ms,
     int64_t frames,
     int64_t width,
     int64_t target_frames,
     const LanguageModel & model,
-    int threads = 1);
+    int threads = 1,
+    const float * lead_context = nullptr);
 
 struct BackboneFrames {
     std::vector<float> values;  // [frames, width], layers concatenated in spec order
     int64_t frames = 0;
     int64_t width = 0;
     int64_t target_frames = 0;  // 10 ms frames of the recording
+    std::vector<float> lead_context;  // [width]: last lead-pad frame, kept for FrontendSpec::upsample_with_pad
 };
 
 class BackboneFrontend {
@@ -74,7 +79,8 @@ private:
     std::shared_ptr<const NyraForcedAlignerAssets> assets_;
     core::BackendConfig backend_;
     assets::TensorStorageType weight_storage_type_;
-    mutable std::unique_ptr<modules::Wav2Vec2EncoderRuntime> encoder_;
+    mutable std::unique_ptr<modules::Wav2Vec2EncoderRuntime> wav2vec2_;
+    mutable std::unique_ptr<modules::WavlmEncoderComponent> wavlm_;
 };
 
 }  // namespace engine::community_models::nyra_forced_aligner

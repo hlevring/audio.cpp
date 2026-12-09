@@ -230,8 +230,9 @@ runtime::TaskResult NyraForcedAlignerSession::run(const runtime::TaskRequest & r
     const auto frontend_end = Clock::now();
     const auto projection_start = Clock::now();
     const int threads = std::max(1, RuntimeSessionBase::options().backend.threads);
-    const auto features = project_features(
-        backbone.values, backbone.frames, backbone.width, backbone.target_frames, *model, threads);
+    const auto features = project_features(backbone.values, backbone.frames, backbone.width, backbone.target_frames,
+                                           *model, threads,
+                                           backbone.lead_context.empty() ? nullptr : backbone.lead_context.data());
     const auto projection_end = Clock::now();
 
     Alignment alignment;

@@ -4,6 +4,7 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/modules/speech_encoders/wav2vec2_encoder.h"
+#include "engine/framework/modules/speech_encoders/wavlm_encoder.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -26,6 +27,22 @@ struct FrontendSpec {
     float dither = 0.0F;
     int64_t lead_pad_samples = 0;
     bool wave_norm = true;
+    // English WavLM models: the 10 ms upsampling runs before the lead-pad
+    // frames are dropped, so the first frame blends in the last pad frame.
+    bool upsample_with_pad = false;
+};
+
+enum class BackboneKind {
+    Wav2Vec2,  // XLS-R, multilingual models
+    Wavlm,     // WavLM-large, English models
+};
+
+struct BackboneConfig {
+    BackboneKind kind = BackboneKind::Wav2Vec2;
+    int64_t hidden_size = 0;
+    int64_t num_hidden_layers = 0;
+    modules::Wav2Vec2EncoderConfig wav2vec2;
+    modules::WavlmEncoderConfig wavlm;
 };
 
 struct LinearProjection {
@@ -60,7 +77,7 @@ struct BoundaryCorrection {
     double junction_s = 0.0;
 };
 
-// One language folder of the multilingual package: GMM-HMM acoustic model,
+// One language folder of a package: GMM-HMM acoustic model,
 // feature projection and pronunciation data.
 struct LanguageModel {
     std::string language;
@@ -117,7 +134,7 @@ struct LanguageEntry {
 
 struct NyraForcedAlignerAssets {
     assets::ResourceBundle resources;
-    modules::Wav2Vec2EncoderConfig backbone_config;
+    BackboneConfig backbone_config;
     std::map<std::string, LanguageEntry> languages;
     std::shared_ptr<const assets::TensorSource> backbone_weights;
     std::shared_ptr<const assets::TensorSource> language_weights;
@@ -126,7 +143,8 @@ struct NyraForcedAlignerAssets {
 // Normalises a language code the way the reference does ("da-DK" -> "da").
 std::string normalize_language_code(const std::string & language);
 
-modules::Wav2Vec2EncoderConfig parse_backbone_config(const io::json::Value & config);
+// transformers config.json of the backbone: model_type wav2vec2 or wavlm.
+BackboneConfig parse_backbone_config(const io::json::Value & config);
 
 // Builds one language from its folder and the "<code>.<array>" tensors of
 // `weights`; the folder holds meta.json, lexicon.txt and the optional
@@ -135,7 +153,7 @@ std::shared_ptr<const LanguageModel> load_language_model(
     const std::filesystem::path & language_dir,
     const std::string & code,
     const assets::TensorSource & weights,
-    int64_t backbone_hidden_size);
+    const BackboneConfig & backbone);
 
 std::shared_ptr<const NyraForcedAlignerAssets> load_nyra_forced_aligner_assets(const std::filesystem::path & model_root);
 

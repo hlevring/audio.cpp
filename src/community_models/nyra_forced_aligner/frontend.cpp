@@ -117,7 +117,8 @@ std::vector<float> project_features(
     int64_t width,
     int64_t target_frames,
     const LanguageModel & model,
-    int threads) {
+    int threads,
+    const float * lead_context) {
     if (frames <= 0 || target_frames <= 0) {
         return {};
     }
@@ -133,7 +134,12 @@ std::vector<float> project_features(
         const float * b = nullptr;
         float wa = 1.0F;
         float wb = 0.0F;
-        if (u == 0) {
+        if (u == 0 && lead_context != nullptr) {
+            a = lead_context;
+            b = frames_20ms.data();
+            wa = 0.25F;
+            wb = 0.75F;
+        } else if (u == 0) {
             a = b = frames_20ms.data();
         } else if (u % 2 == 0) {
             const int64_t k = u / 2;
@@ -275,7 +281,15 @@ BackboneFrontend::BackboneFrontend(
 }
 
 void BackboneFrontend::load_encoder() const {
-    if (encoder_ != nullptr) {
+    if (wav2vec2_ != nullptr || wavlm_ != nullptr) {
+        return;
+    }
+    const auto & config = assets_->backbone_config;
+    if (config.kind == BackboneKind::Wavlm) {
+        auto wavlm_config = config.wavlm;
+        wavlm_config.weight_storage_type = weight_storage_type_;
+        wavlm_ = std::make_unique<modules::WavlmEncoderComponent>(
+            modules::WavlmEncoderComponent::load_from_tensor_source(*assets_->backbone_weights, backend_, wavlm_config));
         return;
     }
     modules::Wav2Vec2EncoderWeightBinding binding;
@@ -284,11 +298,11 @@ void BackboneFrontend::load_encoder() const {
     binding.projection_storage_type = weight_storage_type_;
     binding.attention_storage_type = weight_storage_type_;
     binding.feed_forward_storage_type = weight_storage_type_;
-    encoder_ = std::make_unique<modules::Wav2Vec2EncoderRuntime>(
+    wav2vec2_ = std::make_unique<modules::Wav2Vec2EncoderRuntime>(
         modules::Wav2Vec2EncoderRuntime::load_from_tensor_source(
             assets_->backbone_weights,
             backend_,
-            assets_->backbone_config,
+            config.wav2vec2,
             binding));
 }
 
@@ -337,6 +351,9 @@ BackboneFrames BackboneFrontend::compute(const std::vector<float> & mono_16k, co
     result.width = width;
     result.frames = std::max<int64_t>(0, stitched - lead_frames);
     result.values.resize(static_cast<size_t>(result.frames * width));
+    if (spec.upsample_with_pad && lead_frames > 0) {
+        result.lead_context.resize(static_cast<size_t>(width));
+    }
 
     int64_t global = 0;
     for (size_t w = 0; w < starts.size(); ++w) {
@@ -346,27 +363,38 @@ BackboneFrames BackboneFrontend::compute(const std::vector<float> & mono_16k, co
         if (spec.wave_norm) {
             normalize_window(window);
         }
-        const auto output = encoder_->encode_layers(window, 1, static_cast<int64_t>(window.size()), spec.layers);
-        if (output.tokens != window_frames[w] || output.hidden_size != hidden) {
-            throw std::runtime_error("nyra forced aligner backbone returned " + std::to_string(output.tokens) +
-                                     " frames for " + std::to_string(end - start) + " samples");
-        }
-        std::vector<const float *> layers;
-        for (const int64_t index : spec.layers) {
-            const auto found = std::find(output.layer_indices.begin(), output.layer_indices.end(), index);
-            if (found == output.layer_indices.end()) {
-                throw std::runtime_error("nyra forced aligner backbone did not return layer " + std::to_string(index));
+        const auto copy_window = [&](const auto & output) {
+            if (output.tokens != window_frames[w] || output.hidden_size != hidden) {
+                throw std::runtime_error("nyra forced aligner backbone returned " + std::to_string(output.tokens) +
+                                         " frames for " + std::to_string(end - start) + " samples");
             }
-            layers.push_back(output.hidden_states[static_cast<size_t>(found - output.layer_indices.begin())].data());
-        }
-        for (int64_t f = ranges[w].first; f < ranges[w].second; ++f, ++global) {
-            if (global < lead_frames) {
-                continue;
+            std::vector<const float *> layers;
+            for (const int64_t index : spec.layers) {
+                const auto found = std::find(output.layer_indices.begin(), output.layer_indices.end(), index);
+                if (found == output.layer_indices.end()) {
+                    throw std::runtime_error("nyra forced aligner backbone did not return layer " + std::to_string(index));
+                }
+                layers.push_back(output.hidden_states[static_cast<size_t>(found - output.layer_indices.begin())].data());
             }
-            float * row = result.values.data() + (global - lead_frames) * width;
-            for (size_t l = 0; l < layers.size(); ++l) {
-                std::copy(layers[l] + f * hidden, layers[l] + (f + 1) * hidden, row + static_cast<int64_t>(l) * hidden);
+            for (int64_t f = ranges[w].first; f < ranges[w].second; ++f, ++global) {
+                float * row = nullptr;
+                if (global >= lead_frames) {
+                    row = result.values.data() + (global - lead_frames) * width;
+                } else if (global == lead_frames - 1 && !result.lead_context.empty()) {
+                    row = result.lead_context.data();
+                } else {
+                    continue;
+                }
+                for (size_t l = 0; l < layers.size(); ++l) {
+                    std::copy(layers[l] + f * hidden, layers[l] + (f + 1) * hidden, row + static_cast<int64_t>(l) * hidden);
+                }
             }
+        };
+        const int64_t samples = static_cast<int64_t>(window.size());
+        if (wavlm_ != nullptr) {
+            copy_window(wavlm_->encode_layers(window, 1, samples, spec.layers));
+        } else {
+            copy_window(wav2vec2_->encode_layers(window, 1, samples, spec.layers));
         }
     }
     debug::trace_log_scalar("nyra_forced_aligner.backbone_windows", static_cast<int64_t>(starts.size()));
