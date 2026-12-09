@@ -1,6 +1,7 @@
 #include "engine/community_models/nyra_forced_aligner/alignment.h"
 #include "engine/community_models/nyra_forced_aligner/frontend.h"
 #include "engine/community_models/nyra_forced_aligner/text.h"
+#include "engine/framework/io/json.h"
 #include "test_assert.h"
 
 #include <cmath>
@@ -268,6 +269,39 @@ void test_boundary_correction() {
     require_time(alignment.silences[1].end, 5.0, "trailing silence end");
 }
 
+void test_upsample_lead_context() {
+    nfa::LanguageModel model;
+    nfa::ChainOp identity;
+    identity.kind = nfa::ChainOp::Kind::Linear;
+    identity.linear = nfa::LinearProjection{1, 1, {1.0F}, {0.0F}};
+    model.feature_chain = {identity};
+    model.feature_dim = 1;
+    const std::vector<float> frames = {2.0F, 4.0F};
+
+    const auto plain = nfa::project_features(frames, 2, 1, 4, model);
+    const std::vector<float> expected_plain = {2.0F, 2.5F, 3.5F, 4.0F};
+    const float context = 0.0F;
+    const auto padded = nfa::project_features(frames, 2, 1, 4, model, 1, &context);
+    const std::vector<float> expected_padded = {1.5F, 2.5F, 3.5F, 4.0F};
+    for (size_t i = 0; i < 4; ++i) {
+        require_close(plain[i], expected_plain[i], 1.0e-6F, "upsample row " + std::to_string(i));
+        require_close(padded[i], expected_padded[i], 1.0e-6F, "upsample with lead context row " + std::to_string(i));
+    }
+}
+
+void test_wavlm_backbone_config() {
+    const auto config = nfa::parse_backbone_config(engine::io::json::parse(R"({
+        "model_type": "wavlm", "hidden_size": 1024, "intermediate_size": 4096, "num_hidden_layers": 24,
+        "num_attention_heads": 16, "num_buckets": 320, "max_bucket_distance": 800,
+        "num_conv_pos_embeddings": 128, "num_conv_pos_embedding_groups": 16, "layer_norm_eps": 1e-5,
+        "conv_dim": [512, 512, 512, 512, 512, 512, 512], "conv_kernel": [10, 3, 3, 3, 3, 2, 2],
+        "conv_stride": [5, 2, 2, 2, 2, 2, 2], "feat_extract_norm": "layer", "do_stable_layer_norm": true})"));
+    require(config.kind == nfa::BackboneKind::Wavlm, "wavlm backbone kind");
+    require_eq(config.hidden_size, int64_t{1024}, "wavlm hidden size");
+    require(config.wavlm.conv_feature_layer_norm && config.wavlm.transformer_layer_norm_first, "wavlm-large norms");
+    require_eq(config.wavlm.max_distance, int64_t{800}, "wavlm bucket distance");
+}
+
 }  // namespace
 
 int main() {
@@ -281,6 +315,8 @@ int main() {
         test_estimate_unknown_words();
         test_decode_failure_exhausts_ladder();
         test_boundary_correction();
+        test_upsample_lead_context();
+        test_wavlm_backbone_config();
         std::cout << "nyra_forced_aligner_alignment_test passed\n";
         return 0;
     } catch (const std::exception & error) {

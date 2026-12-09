@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "family": "nyra_forced_aligner",
-  "display_name": "nyra forced aligner (multilingual)",
-  "description": "nyra health forced aligner: a shared XLS-R-300M backbone (hidden layers 18, 8, 14) feeding per-language triphone GMM-HMM acoustic models, aligned by beam Viterbi over the transcript's pronunciation graph. Returns word timestamps with per-word confidence, word types (word, filler, sound event, cut-off) and phone segments. Words are pronounced from the model lexicon, then the language's bundled pronunciation data (NST lexicon with compound splitting for Danish and Swedish); eSpeak is not used: words outside that data are aligned as any sequence of speech phones and flagged as estimated (confidence 0), or can be supplied through the pronunciations option. Model files and their outputs are licensed by nyra health for non-commercial use; GGUF conversion is local-only.",
+  "display_name": "nyra forced aligner",
+  "description": "nyra health forced aligner: a shared XLS-R-300M backbone (hidden layers 18, 8, 14) feeding per-language triphone GMM-HMM acoustic models (multilingual packages), or WavLM-large layer 23 feeding an English one (English packages), aligned by beam Viterbi over the transcript's pronunciation graph. Returns word timestamps with per-word confidence, word types (word, filler, sound event, cut-off) and phone segments. Words are pronounced from the model lexicon, then the language's bundled pronunciation data (NST lexicon with compound splitting for Danish and Swedish); eSpeak is not used: words outside that data are aligned as any sequence of speech phones and flagged as estimated (confidence 0), or can be supplied through the pronunciations option. Model files and their outputs are licensed by nyra health for non-commercial use; GGUF conversion is local-only.",
   "category": "speech_analysis",
   "status": "community",
   "tasks": [
@@ -64,7 +64,7 @@
       {
         "name": "weight_type",
         "type": "enum",
-        "description": "Backbone weight storage type; default native (tensors kept as stored in the checkpoint).",
+        "description": "Backbone (XLS-R or WavLM) weight storage type; default native (tensors kept as stored in the checkpoint).",
         "preset": "weight_type_conv",
         "required": false,
         "default": "native"
@@ -128,8 +128,43 @@
       "files": [
         "languages.json",
         "languages.safetensors",
-        "xlsr/config.json",
-        "xlsr/model.safetensors"
+        "backbone/config.json",
+        "backbone/model.safetensors"
+      ]
+    },
+    {
+      "id": "nyra_forced_aligner_en_f16",
+      "display_name": "nyra forced aligner English (WavLM) F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Nyra-Forced-Aligner-EN-GGUF",
+      "files": [
+        "Nyra-Forced-Aligner-EN-GGUF/nyra-forced-aligner-en-f16.gguf"
+      ],
+      "strip_prefix": "Nyra-Forced-Aligner-EN-GGUF"
+    },
+    {
+      "id": "nyra_forced_aligner_en_q8_0",
+      "display_name": "nyra forced aligner English (WavLM) Q8_0 GGUF",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Nyra-Forced-Aligner-EN-GGUF",
+      "files": [
+        "Nyra-Forced-Aligner-EN-GGUF/nyra-forced-aligner-en-q8_0.gguf"
+      ],
+      "strip_prefix": "Nyra-Forced-Aligner-EN-GGUF"
+    },
+    {
+      "id": "nyra_forced_aligner_en_staged",
+      "display_name": "nyra forced aligner English (WavLM, staged safetensors)",
+      "format": "safetensors",
+      "precision": "native",
+      "target_directory": "nyra_forced_aligner_en_staged",
+      "files": [
+        "languages.json",
+        "languages.safetensors",
+        "backbone/config.json",
+        "backbone/model.safetensors"
       ]
     }
   ],
@@ -142,7 +177,7 @@
       },
       "files": {
         "manifest": "model:languages.json",
-        "backbone_config": "model:xlsr/config.json"
+        "backbone_config": "model:backbone/config.json"
       },
       "tensors": {
         "backbone": {
@@ -162,10 +197,10 @@
       },
       "files": {
         "manifest": "model:languages.json",
-        "backbone_config": "model:xlsr/config.json"
+        "backbone_config": "model:backbone/config.json"
       },
       "tensors": {
-        "backbone": "model:xlsr/model.safetensors",
+        "backbone": "model:backbone/model.safetensors",
         "languages": "model:languages.safetensors"
       }
     }
