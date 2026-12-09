@@ -410,6 +410,11 @@ if (ENGINE_ENABLE_NEON)
     set_tests_properties(neon_vocoder_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# Word keys, pronunciations, Viterbi decoding and boundary correction on a synthetic model (nyra forced aligner)
+if (nyra_forced_aligner IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(nyra_forced_aligner_alignment_test tests/nyra_forced_aligner/alignment_test.cpp)
+endif()
+
 # Synthetic streaming-session contracts, variant configuration and hotwords (Parakeet TDT)
 if (parakeet_tdt IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(parakeet_bark3_session_test tests/parakeet_tdt/test_bark3_session.cpp)
