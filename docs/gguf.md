@@ -129,6 +129,7 @@ Status labels:
 | `nemotron_3_diar` | Done | --- | Pass | --- | --- |
 | `nemotron_asr` | Done | Pass | --- | Pass | Pass (minor filler drift) |
 | `neutts` | Done | Pass | --- | Pass | --- |
+| `nyra_forced_aligner` | Done | Pass | --- | Pass | Pass (drift) |
 | `omnivoice` | Done | Pass | --- | Pass (drift) | Pass (drift) |
 | `open_wake_word` | Done | --- | Pass (F32) | --- | --- |
 | `outetts` | Done | Pass (TTS + clone) | --- | --- | Pass (TTS + clone) |

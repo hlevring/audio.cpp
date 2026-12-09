@@ -2702,6 +2702,27 @@ audiocpp_add_model(mms_forced_aligner
         engine::community_models::mms_forced_aligner::make_mms_forced_aligner_loader
 )
 
+audiocpp_add_model(nyra_forced_aligner
+    SOURCES
+        src/community_models/nyra_forced_aligner/alignment.cpp
+        src/community_models/nyra_forced_aligner/frontend.cpp
+        src/community_models/nyra_forced_aligner/model.cpp
+        src/community_models/nyra_forced_aligner/session.cpp
+        src/community_models/nyra_forced_aligner/text.cpp
+    INCLUDES
+        engine/community_models/nyra_forced_aligner/session.h
+    LOADERS
+        engine::community_models::nyra_forced_aligner::make_nyra_forced_aligner_loader
+    OBJECT_LIBRARIES
+        utf8proc_vendor
+)
+# The Viterbi reproduces the reference decoder's float32 costs and tie-breaking.
+if(MSVC)
+    set_source_files_properties(src/community_models/nyra_forced_aligner/alignment.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+else()
+    set_source_files_properties(src/community_models/nyra_forced_aligner/alignment.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 audiocpp_add_model(sortformer_diar
     SOURCES
         src/models/sortformer_diar/assets.cpp
