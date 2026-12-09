@@ -14,6 +14,7 @@
 | microWakeWord | `micro_wake_word` | `wake` | [Model guide](models/micro_wake_word.md) |
 | MMS Forced Aligner | `mms_forced_aligner` | `align` | [MMS Forced Aligner](#mms-forced-aligner) |
 | Nemotron 3 Diarization | `nemotron_3_diar` | `diar` | [Model guide](models/nemotron_3_diar.md) |
+| nyra Forced Aligner | `nyra_forced_aligner` | `align` | [Model guide](models/nyra_forced_aligner.md) |
 | OpenWakeWord Alexa | `open_wake_word` | `wake` | [Model guide](models/open_wake_word.md) |
 | PulseVAD | `pulsevad` | `vad` | [PulseVAD](models/pulsevad.md) |
 | Qwen-Audio-Jev Tiny | `qwen_audio_jev` | `cls` | [Model guide](models/qwen_audio_jev.md) |

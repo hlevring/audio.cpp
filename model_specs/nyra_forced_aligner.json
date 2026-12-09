@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "family": "nyra_forced_aligner",
+  "display_name": "nyra forced aligner (multilingual)",
+  "description": "nyra health forced aligner: a shared XLS-R-300M backbone (hidden layers 18, 8, 14) feeding per-language triphone GMM-HMM acoustic models, aligned by beam Viterbi over the transcript's pronunciation graph. Returns word timestamps with per-word confidence, word types (word, filler, sound event, cut-off) and phone segments. Words are pronounced from the model lexicon, then the language's bundled pronunciation data (NST lexicon with compound splitting for Danish and Swedish); eSpeak is not used: words outside that data are aligned as any sequence of speech phones and flagged as estimated (confidence 0), or can be supplied through the pronunciations option. Model files and their outputs are licensed by nyra health for non-commercial use; GGUF conversion is local-only.",
+  "category": "speech_analysis",
+  "status": "community",
+  "tasks": [
+    "align"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "multilingual"
+  ],
+  "capabilities": {
+    "align": [
+      "word_timestamps"
+    ]
+  },
+  "dependencies": [],
+  "options": {
+    "request": [
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Language code of the transcript; must be a language included in the package (languages.json), e.g. en or da.",
+        "required": true
+      },
+      {
+        "name": "pronunciations",
+        "type": "string",
+        "description": "JSON object mapping a word to its pronunciation: a string of space-separated model phones, or an array of such strings for alternatives. Entries replace the lexicon for this request; use it for words the bundled pronunciation data does not cover.",
+        "required": false
+      },
+      {
+        "name": "unknown_words",
+        "type": "enum",
+        "description": "Words with no pronunciation from the lexicon, the bundled pronunciation data or the pronunciations option: estimate aligns them as any sequence of speech phones between their neighbours and returns them with estimated=true, confidence 0 and no phones; skip leaves them out and lists them in skipped_tokens.",
+        "values": [
+          "estimate",
+          "skip"
+        ],
+        "required": false,
+        "default": "estimate"
+      },
+      {
+        "name": "boundary_correction",
+        "type": "bool",
+        "description": "Apply the model's boundary_correction.json offsets to word and phone edges, as the reference does by default.",
+        "required": false,
+        "default": true
+      },
+      {
+        "name": "return_timestamps",
+        "type": "bool",
+        "description": "Compatibility option; word timestamps are always returned, including when false.",
+        "required": false,
+        "default": true
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Backbone weight storage type; default native (tensors kept as stored in the checkpoint).",
+        "preset": "weight_type_conv",
+        "required": false,
+        "default": "native"
+      }
+    ],
+    "load": []
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "ui": {
+    "recommended_package": "nyra_forced_aligner_multilingual_f16",
+    "tags": [
+      "Align",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/nyra_forced_aligner.md",
+      "docs/speech_analysis.md",
+      "docs/gguf.md"
+    ]
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "unsupported",
+      "reason": "nyra health non-commercial model license: stage and convert locally with tools/gguf/nyra_forced_aligner_convert.py and audiocpp_gguf; no public audio.cpp GGUF distribution is approved."
+    }
+  },
+  "packages": [
+    {
+      "id": "nyra_forced_aligner_multilingual_f16",
+      "display_name": "nyra forced aligner multilingual F16 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Nyra-Forced-Aligner-GGUF",
+      "files": [
+        "Nyra-Forced-Aligner-GGUF/nyra-forced-aligner-f16.gguf"
+      ],
+      "strip_prefix": "Nyra-Forced-Aligner-GGUF"
+    },
+    {
+      "id": "nyra_forced_aligner_multilingual_q8_0",
+      "display_name": "nyra forced aligner multilingual Q8_0 GGUF",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Nyra-Forced-Aligner-GGUF",
+      "files": [
+        "Nyra-Forced-Aligner-GGUF/nyra-forced-aligner-q8_0.gguf"
+      ],
+      "strip_prefix": "Nyra-Forced-Aligner-GGUF"
+    },
+    {
+      "id": "nyra_forced_aligner_multilingual_staged",
+      "display_name": "nyra forced aligner multilingual (staged safetensors)",
+      "format": "safetensors",
+      "precision": "native",
+      "target_directory": "nyra_forced_aligner_staged",
+      "files": [
+        "languages.json",
+        "languages.safetensors",
+        "xlsr/config.json",
+        "xlsr/model.safetensors"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "manifest": "model:languages.json",
+        "backbone_config": "model:xlsr/config.json"
+      },
+      "tensors": {
+        "backbone": {
+          "source": "weights:",
+          "prefix": "backbone"
+        },
+        "languages": {
+          "source": "weights:",
+          "prefix": "languages"
+        }
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "manifest": "model:languages.json",
+        "backbone_config": "model:xlsr/config.json"
+      },
+      "tensors": {
+        "backbone": "model:xlsr/model.safetensors",
+        "languages": "model:languages.safetensors"
+      }
+    }
+  ]
+}
