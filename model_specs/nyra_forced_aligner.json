@@ -2,7 +2,7 @@
   "schema_version": 1,
   "family": "nyra_forced_aligner",
   "display_name": "nyra forced aligner (multilingual)",
-  "description": "nyra health forced aligner: a shared XLS-R-300M backbone (hidden layers 18, 8, 14) feeding per-language triphone GMM-HMM acoustic models, aligned by beam Viterbi over the transcript's pronunciation graph. Returns word timestamps with per-word confidence, word types (word, filler, sound event, cut-off) and phone segments. Words are pronounced from the model lexicon, then the language's bundled pronunciation data (NST lexicon with compound splitting for Danish and Swedish); eSpeak is not used: words outside that data are aligned as any sequence of speech phones and flagged as estimated (confidence 0), or can be supplied through the pronunciations option. Model files and their outputs are licensed by nyra health for non-commercial use; GGUF conversion is local-only.",
+  "description": "nyra health forced aligner: a shared XLS-R-300M backbone (hidden layers 18, 8, 14) feeding per-language triphone GMM-HMM acoustic models, aligned by beam Viterbi over the transcript's pronunciation graph. Returns word timestamps with per-word confidence, word types (word, filler, sound event, cut-off) and phone segments. Words are pronounced from the model lexicon, then the reference's bundled pronunciation data and rules: the NST lexicon with compound splitting (Danish, Swedish), nyra's German dictionary, MeCab segmentation over the bundled UniDic-lite dictionary with kana readings (Japanese), and spelling rules (Korean, Ukrainian). eSpeak NG and pykakasi are not used: words outside that data are aligned as any sequence of speech phones and flagged as estimated (confidence 0), or can be supplied through the pronunciations option. Model files and their outputs are licensed by nyra health for non-commercial use.",
   "category": "speech_analysis",
   "status": "community",
   "tasks": [
@@ -92,7 +92,7 @@
   "package_defaults": {
     "download": {
       "kind": "unsupported",
-      "reason": "nyra health non-commercial model license: stage and convert locally with tools/gguf/nyra_forced_aligner_convert.py and audiocpp_gguf; no public audio.cpp GGUF distribution is approved."
+      "reason": "Staged packages are built locally with tools/gguf/nyra_forced_aligner_convert.py; the GGUF packages download from hlevring/audio.cpp-nyra-gguf."
     }
   },
   "packages": [
@@ -106,7 +106,13 @@
       "files": [
         "Nyra-Forced-Aligner-GGUF/nyra-forced-aligner-f16.gguf"
       ],
-      "strip_prefix": "Nyra-Forced-Aligner-GGUF"
+      "strip_prefix": "Nyra-Forced-Aligner-GGUF",
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "hlevring/audio.cpp-nyra-gguf",
+        "revision": "eafe11786e0ff82379159b66a459f10721a8967a",
+        "gated": false
+      }
     },
     {
       "id": "nyra_forced_aligner_multilingual_q8_0",
@@ -117,7 +123,13 @@
       "files": [
         "Nyra-Forced-Aligner-GGUF/nyra-forced-aligner-q8_0.gguf"
       ],
-      "strip_prefix": "Nyra-Forced-Aligner-GGUF"
+      "strip_prefix": "Nyra-Forced-Aligner-GGUF",
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "hlevring/audio.cpp-nyra-gguf",
+        "revision": "eafe11786e0ff82379159b66a459f10721a8967a",
+        "gated": false
+      }
     },
     {
       "id": "nyra_forced_aligner_multilingual_staged",

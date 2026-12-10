@@ -921,7 +921,6 @@ target_include_directories(mms_text_processor_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests
     ${CMAKE_CURRENT_SOURCE_DIR}/external/llama_tokenizer)
 add_engine_test(mms_wav2vec2_positional_conv_test tests/unittests/test_mms_wav2vec2_positional_conv.cpp)
-
 # moss
 add_executable(moss_codec_decode_length_sweep
     tests/moss_tts_delay/codec_decode_length_sweep.cpp
@@ -1078,6 +1077,13 @@ if (nemotron_transcribe IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemotron_transcribe_encoder_bounds_test
         tests/nemotron_transcribe/encoder_bounds_test.cpp)
     target_include_directories(nemotron_transcribe_encoder_bounds_test PRIVATE external/ggml/src)
+endif()
+
+# nyra_forced_aligner
+if (nyra_forced_aligner IN_LIST AUDIOCPP_LINKED_MODELS)
+    # Manual parity probe: word keys and pronunciations vs the reference Pronouncer.
+    add_executable(nyra_forced_aligner_pronounce_probe EXCLUDE_FROM_ALL tests/nyra_forced_aligner/pronounce_probe.cpp)
+    target_link_libraries(nyra_forced_aligner_pronounce_probe PRIVATE engine_runtime ggml)
 endif()
 
 # omnivoice
