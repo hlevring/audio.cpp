@@ -365,7 +365,7 @@ private:
                             phone.require("end").as_number()});
                     }
                 }
-                timed = retime_words(words, pieces);
+                timed = retime_words(words, pieces, language == "ja");
                 method = "forced_aligner";
             } catch (const std::runtime_error & error) {
                 trace(debug::LogLevel::Warning, "crisperwhisper", std::string("forced alignment failed (") +

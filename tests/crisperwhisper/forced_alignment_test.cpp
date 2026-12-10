@@ -69,6 +69,44 @@ void test_unicode_whitespace() {
     require_span(timed[0], 0.1, 0.4, "no-break space splits pieces as the aligner does");
 }
 
+void test_japanese_words_inside_pieces() {
+    const std::vector<cw::CrisperWhisperWord> words = {
+        {"今日は", 0.0, 0.5},
+        {"送-", 0.5, 0.7},
+        {"送ります。", 0.7, 1.2},
+        {"説明します", 1.2, 1.8},
+        {"説明", 1.8, 2.2},
+    };
+    const std::vector<cw::CrisperWhisperAlignedPiece> aligned = {
+        piece("今日", 0.0, 0.2, 0.9F),
+        piece("は", 0.2, 0.3, 0.8F),
+        piece("送*", 0.5, 0.6, 0.7F, "cutoff"),
+        piece("送り", 0.7, 0.9, 0.9F),
+        piece("ます", 0.9, 1.1, 0.9F),
+        piece("説明", 1.2, 1.5, 0.9F),
+        piece("し", 1.5, 1.6, 0.9F),
+        piece("ます", 1.6, 1.8, 0.6F),
+        piece("説明", 1.8, 2.1, 0.9F),
+    };
+    const auto timed = cw::retime_words(words, aligned, true);
+    require_span(timed[0], 0.0, 0.3, "MeCab words inside one piece");
+    require_eq(timed[0].phones.size(), size_t{2}, "phones of both MeCab words");
+    require_span(timed[1], 0.5, 0.6, "cut-off fragment");
+    require_eq(timed[1].kind, std::string("cutoff"), "cut-off kind");
+    require_span(timed[2], 0.7, 1.1, "punctuation left at the end of a piece");
+    require_span(timed[3], 1.2, 1.8, "a later piece equal to a MeCab word does not take it");
+    require_close(timed[3].confidence, 0.6F, 1.0e-6F, "lowest confidence of the MeCab words");
+    require_span(timed[4], 1.8, 2.1, "repeated word in its own piece");
+
+    bool threw = false;
+    try {
+        (void) cw::retime_words(words, aligned);
+    } catch (const std::runtime_error &) {
+        threw = true;
+    }
+    require(threw, "without words_inside_pieces MeCab words must equal whole pieces");
+}
+
 void test_mismatch_throws() {
     const std::vector<cw::CrisperWhisperWord> words = {{"one", 0.0, 0.5}, {"two", 0.5, 1.0}};
     bool threw = false;
@@ -78,6 +116,13 @@ void test_mismatch_throws() {
         threw = true;
     }
     require(threw, "pieces out of transcript order are rejected");
+    threw = false;
+    try {
+        (void) cw::retime_words(words, {piece("two", 0.5, 1.0, 1.0F), piece("one", 0.0, 0.5, 1.0F)}, true);
+    } catch (const std::runtime_error &) {
+        threw = true;
+    }
+    require(threw, "words inside pieces are matched in transcript order too");
 }
 
 void test_no_aligner_output() {
@@ -93,6 +138,7 @@ int main() {
     try {
         test_retime();
         test_unicode_whitespace();
+        test_japanese_words_inside_pieces();
         test_mismatch_throws();
         test_no_aligner_output();
         std::cout << "crisperwhisper forced alignment tests passed\n";

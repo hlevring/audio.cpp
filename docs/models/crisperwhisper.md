@@ -133,6 +133,10 @@ audiocpp_cli --task asr --family crisperwhisper \
   pronunciation data are timed as any sequence of speech phones (estimated,
   confidence 0). Words the aligner leaves out (pure punctuation) keep their
   attention timing, clamped between their aligned neighbours.
+- Japanese words are matched to the aligner's MeCab words inside each word,
+  as the aligner segments unspaced text itself (the Python package cannot
+  re-time Japanese). On a FLEURS clip the Turbo words, which are subword
+  pieces, land on the same edges as the aligner alone on the reference text.
 - The languages are those of the aligner package (`languages.json`; up to 16
   in the multilingual model). Other languages, and an alignment that fails,
   keep attention timings with a warning in the log.
