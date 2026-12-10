@@ -1,5 +1,8 @@
 #pragma once
 
+#include "engine/community_models/nyra_forced_aligner/g2p.h"
+#include "engine/community_models/nyra_forced_aligner/mecab.h"
+#include "engine/community_models/nyra_forced_aligner/word_table.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/io/json.h"
@@ -97,7 +100,9 @@ struct LanguageModel {
     std::map<std::string, std::string> sound_tags;  // tag as written in meta.json -> unit
     std::vector<std::string> filler_tags;           // lower case
     std::unordered_map<std::string, Pronunciation> manual_pronunciations;  // English phone_map.json
-    std::unordered_map<std::string, Pronunciation> nst_lexicon;            // nordic G2P data
+    WordTable nst_lexicon;                                                 // nordic: word -> units
+    GermanG2P german;                                                      // german
+    std::shared_ptr<const MecabDictionary> mecab;                          // japanese
     std::optional<BoundaryCorrection> boundary_correction;
 
     [[nodiscard]] int32_t pdf_for(int32_t left, int32_t center, int32_t right, int32_t pdf_class) const;
@@ -130,7 +135,8 @@ modules::Wav2Vec2EncoderConfig parse_backbone_config(const io::json::Value & con
 
 // Builds one language from its folder and the "<code>.<array>" tensors of
 // `weights`; the folder holds meta.json, lexicon.txt and the optional
-// boundary_correction.json, phone_map.json, g2p.json (+ its lexicon file).
+// boundary_correction.json, phone_map.json, g2p.json (+ the TSV it names) and,
+// for Japanese, mecab.json with the "<code>.mecab_*" tensors.
 std::shared_ptr<const LanguageModel> load_language_model(
     const std::filesystem::path & language_dir,
     const std::string & code,
