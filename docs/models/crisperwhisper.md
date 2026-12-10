@@ -13,13 +13,20 @@ license. See the checkpoint's license before using or redistributing them.
 | Family | `crisperwhisper` |
 | Tasks | `asr`, `align` |
 | Modes | ASR: `offline`, `streaming`; alignment: `offline` |
-| Output | Transcript and optional word timestamps |
+| Output | Transcript and optional word timestamps, from cross-attention or the nyra forced aligner |
 | Long-form audio | Continuation windows up to 30 seconds; each starts where the previous one's last kept word ends |
 | Languages | Explicit Whisper language codes; English by default |
 
 The BF16, Q8_0 and Q4_K GGUF packages contain the tokenizer and configuration. Use
 `crisperwhisper-2-large-q8_0.gguf` or `crisperwhisper-2-large-q4_k.gguf` for smaller packages; no external tokenizer
 files are required.
+
+[CrisperWhisper 2.0 Turbo](https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo)
+(32 encoder and 4 decoder layers, same tokenizer, alignment heads in decoder
+layers 1-3) runs in the same family. Its F16 and Q8_0 packages
+(`crisperwhisper_2_turbo_f16`, `crisperwhisper_2_turbo_q8_0`) download from
+[hlevring/audio.cpp-nyra-gguf](https://huggingface.co/hlevring/audio.cpp-nyra-gguf),
+a community upload under the same nyra health license.
 
 ## Plain Whisper checkpoints
 
@@ -100,6 +107,50 @@ one window is decoded the same way in both modes.
 after each window. It requires the complete input recording; it is not live PCM
 or causal streaming. Concatenate text deltas to obtain the final transcript.
 
+## Forced-aligner word timing
+
+`timing_method=forced_aligner` re-times the words with the
+[nyra forced aligner](nyra_forced_aligner.md), as CrisperWhisper's
+`timing_method="forced_aligner"` does: tighter word boundaries, plus a timing
+confidence, kind (word, filler, sound, cutoff) and phones per word. Load the
+aligner package with the session:
+
+```bash
+audiocpp_cli --task asr --family crisperwhisper \
+  --model models/CrisperWhisper2.0-Turbo-GGUF/crisperwhisper-2-turbo-q8_0.gguf \
+  --session-option crisperwhisper.forced_aligner_path=models/Nyra-Forced-Aligner-GGUF/nyra-forced-aligner-q8_0.gguf \
+  --backend vulkan --audio speech.wav \
+  --request-option language=da --request-option timing_method=forced_aligner \
+  --words-out words.json
+```
+
+- After the last window, the committed words are aligned in one pass over the
+  whole input, so they run on the aligner's 10 ms grid across window
+  boundaries. Fillers, event tags and cut-offs of the verbatim transcript are
+  aligned like words.
+- The word list stays one-to-one with the transcript. A word gets the span of
+  its aligner words and their lowest confidence. Words outside the aligner's
+  pronunciation data are timed as any sequence of speech phones (estimated,
+  confidence 0). Words the aligner leaves out (pure punctuation) keep their
+  attention timing, clamped between their aligned neighbours.
+- The languages are those of the aligner package (`languages.json`; up to 16
+  in the multilingual model). Other languages, and an alignment that fails,
+  keep attention timings with a warning in the log.
+- The result carries a `crisperwhisper.word_timing.v1` custom output:
+  `timing_method` (what was used), `language` and per word `word`, `start`,
+  `end` and `timing_source` (`forced_aligner` or `attention`); aligned words
+  add `confidence`, `estimated`, `kind` and `phones`. Word timestamps carry the
+  same confidence.
+- It works for `--task align` too, re-timing the supplied transcript's words.
+  With `--mode streaming` the window events keep attention timings and the
+  final result is aligned.
+
+The aligner runs on the session backend; `nyra_forced_aligner.*` session
+options (such as `nyra_forced_aligner.weight_type`) are passed to it. On an
+Intel Arc 140T (Vulkan), Turbo Q8_0 transcribes a 136 s English recording in
+14.6 s; the Q8_0 aligner adds 9.0 s. Its word edges are identical to running
+the aligner on the same transcript (374 of 374 words).
+
 ## Server
 
 Register separate model IDs for transcription and alignment in the server config:
@@ -160,6 +211,7 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `language` | `en` | Whisper language code, such as `de`, `fr`, `es`, or `ja`. |
 | `transcription_mode` | `verbatim` | `verbatim`, `intended`, or `verbatimize` with a clean transcript supplied through `--text`. |
 | `return_timestamps` | `false` | Return word timestamps. |
+| `timing_method` | `attention` | `attention` (decoder cross-attention) or `forced_aligner` (needs `crisperwhisper.forced_aligner_path`, implies `return_timestamps`); see [Forced-aligner word timing](#forced-aligner-word-timing). |
 | `max_tokens` | `256` | Maximum generated tokens per window, up to 439 and limited by remaining decoder context. |
 | `audio_chunk_mode` | `auto` | `auto` starts each window at the last kept word of the previous one; `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
 | `audio_chunk_duration_sec` | `30` | Encoder window length, at most 30 seconds. |
@@ -175,6 +227,7 @@ which have no kernel for it, keep exact erf.
 |---|---|---|
 | `crisperwhisper.weight_type` | `native` | Matmul weight storage override. |
 | `crisperwhisper.attention` | `auto` | Encoder self-attention: `flash` runs it through `ggml_flash_attn_ext`, so the `[heads, 1500, 1500]` score matrix is never stored; `eager` keeps explicit matmul + softmax; `auto` takes `flash` where the backend supports it (not on Volta/Turing CUDA, see the shared attention policy). Rounding differs between the two, so a word can occasionally change. |
+| `crisperwhisper.forced_aligner_path` | None | nyra forced aligner package (GGUF or staged directory) for `timing_method=forced_aligner`. |
 
 ## Conversion
 
@@ -186,4 +239,19 @@ audiocpp_gguf --input /path/to/checkpoint/model.safetensors \
   --root /path/to/checkpoint --family crisperwhisper \
   --model-spec model_specs/crisperwhisper.json --type orig \
   --output crisperwhisper-2-large-bf16.gguf
+```
+
+Turbo, checked at revision `de0369c8a68025b7f6e86387b6eb5a3b369787c8` (BF16
+weights; F16 is 1.55 GB, Q8_0 0.89 GB):
+
+```bash
+hf download nyralabs/CrisperWhisper2.0_turbo \
+  --revision de0369c8a68025b7f6e86387b6eb5a3b369787c8 \
+  --local-dir models/CrisperWhisper2.0_turbo
+for t in f16 q8_0; do
+  audiocpp_gguf --input models/CrisperWhisper2.0_turbo/model.safetensors \
+    --root models/CrisperWhisper2.0_turbo --family crisperwhisper \
+    --model-spec model_specs/crisperwhisper.json --type $t \
+    --output models/CrisperWhisper2.0-Turbo-GGUF/crisperwhisper-2-turbo-$t.gguf
+done
 ```

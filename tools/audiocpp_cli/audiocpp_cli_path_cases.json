@@ -3442,6 +3442,39 @@
       ]
     },
     {
+      "id": "crisperwhisper_turbo_forced_aligner",
+      "coverage": "CrisperWhisper Turbo with nyra forced-aligner word timing, attention timing in the same session, Japanese (aligned when the aligner package stages ja, otherwise attention timing with a warning) and a warm repeat.",
+      "family": "crisperwhisper",
+      "model": "models/CrisperWhisper2.0-Turbo-GGUF/crisperwhisper-2-turbo-q8_0.gguf",
+      "task": "asr",
+      "session_options": {
+        "crisperwhisper.forced_aligner_path": "models/Nyra-Forced-Aligner-GGUF/nyra-forced-aligner-q8_0.gguf"
+      },
+      "outputs": ["text", "words"],
+      "requests": [
+        {
+          "id": "forced",
+          "audio": "assets/asr_validation/librispeech/librispeech_test_clean_6930-75918-0001.wav",
+          "options": {"timing_method": "forced_aligner"}
+        },
+        {
+          "id": "attention",
+          "audio": "assets/asr_validation/librispeech/librispeech_test_clean_6930-75918-0001.wav",
+          "options": {"return_timestamps": "true"}
+        },
+        {
+          "id": "japanese",
+          "audio": "assets/asr_validation/common_voice_ja/common_voice_ja_20461197.wav",
+          "options": {"language": "ja", "timing_method": "forced_aligner"}
+        },
+        {
+          "id": "forced_repeat",
+          "audio": "assets/asr_validation/librispeech/librispeech_test_clean_6930-75918-0001.wav",
+          "options": {"timing_method": "forced_aligner"}
+        }
+      ]
+    },
+    {
       "id": "qwen3_asr_offline",
       "coverage": "Qwen3 ASR offline audio encoder and thinker decode",
       "family": "qwen3_asr",
