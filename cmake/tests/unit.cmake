@@ -116,6 +116,9 @@ if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
         tests/unittests/test_crisperwhisper_longform.cpp)
     # timing_method=forced_aligner: mapping aligner output back onto committed words
     add_engine_test(crisperwhisper_forced_alignment_test tests/crisperwhisper/forced_alignment_test.cpp)
+    if (MSVC)
+        target_compile_options(crisperwhisper_forced_alignment_test PRIVATE /utf-8)
+    endif()
 endif()
 
 # ctc_host_decoder

@@ -58,7 +58,7 @@ std::vector<std::string> split_pieces(const std::string & text) {
 }  // namespace
 
 std::vector<CrisperWhisperTimedWord> retime_words(const std::vector<CrisperWhisperWord> & words,
-    const std::vector<CrisperWhisperAlignedPiece> & aligned) {
+    const std::vector<CrisperWhisperAlignedPiece> & aligned, bool words_inside_pieces) {
     std::vector<std::string> pieces;
     std::vector<size_t> owner;
     for (size_t i = 0; i < words.size(); ++i) {
@@ -68,12 +68,32 @@ std::vector<CrisperWhisperTimedWord> retime_words(const std::vector<CrisperWhisp
         }
     }
     // The aligner drops a piece only for its spelling, so a dropped piece never equals an aligned one and an
-    // in-order match maps every aligned piece back to its word.
+    // in-order match maps every aligned piece back to its word. Japanese pieces come back as their MeCab words
+    // (a cut-off one ending in '*'), found in order inside the pieces.
     std::map<size_t, std::vector<const CrisperWhisperAlignedPiece *>> parts;
     size_t p = 0;
+    size_t offset = 0;  // bytes of pieces[p] already matched (words_inside_pieces)
     for (const auto & piece : aligned) {
-        while (p < pieces.size() && pieces[p] != piece.text) {
-            ++p;
+        if (!words_inside_pieces) {
+            while (p < pieces.size() && pieces[p] != piece.text) {
+                ++p;
+            }
+        } else {
+            std::string inner = piece.text;
+            if (!inner.empty() && inner.back() == '*') {
+                inner.pop_back();
+            }
+            size_t at = std::string::npos;
+            while (p < pieces.size() && !inner.empty() && (at = pieces[p].find(inner, offset)) == std::string::npos) {
+                ++p;
+                offset = 0;
+            }
+            if (at != std::string::npos) {
+                parts[owner[p]].push_back(&piece);
+                offset = at + inner.size();
+                continue;
+            }
+            p = pieces.size();
         }
         if (p == pieces.size()) {
             throw std::runtime_error("CrisperWhisper forced alignment returned '" + piece.text +

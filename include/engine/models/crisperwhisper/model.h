@@ -91,10 +91,11 @@ struct CrisperWhisperTimedWord {
 };
 
 // One output word per input word. A word gets the span of its pieces and their lowest confidence; a word
-// without pieces keeps its attention timing (start < 0: none) inside the gap left by its neighbours. Throws when
-// the pieces do not follow the words.
+// without pieces keeps its attention timing (start < 0: none) inside the gap left by its neighbours. A piece is
+// a whitespace-separated part of a word, or with words_inside_pieces (Japanese, which the aligner splits into
+// MeCab words) a run of text inside one. Throws when the pieces do not follow the words.
 std::vector<CrisperWhisperTimedWord> retime_words(const std::vector<CrisperWhisperWord> & words,
-    const std::vector<CrisperWhisperAlignedPiece> & aligned);
+    const std::vector<CrisperWhisperAlignedPiece> & aligned, bool words_inside_pieces = false);
 
 // Long-form seek planning (audio_chunk_mode=auto). Positions are 16 kHz samples of the input; word times are seconds
 // from the window start. Kept apart from the session so it can be checked on synthetic windows.
