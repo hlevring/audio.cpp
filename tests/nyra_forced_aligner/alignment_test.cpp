@@ -68,9 +68,7 @@ nfa::LanguageModel toy_model() {
     }
     model.pdf_offsets = {0, 1, 2, 3};
     model.lexicon["hej"] = {{"a", "b"}};
-    model.nst_lexicon["skærm"] = {"a"};
-    model.nst_lexicon["optager"] = {"b"};
-    model.nst_lexicon["s"] = {"a", "b"};
+    model.nst_lexicon = nfa::WordTable::from_tsv("skærm\ta\noptager\tb\ns\ta b\n");
     return model;
 }
 

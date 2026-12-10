@@ -2706,9 +2706,14 @@ audiocpp_add_model(nyra_forced_aligner
     SOURCES
         src/community_models/nyra_forced_aligner/alignment.cpp
         src/community_models/nyra_forced_aligner/frontend.cpp
+        src/community_models/nyra_forced_aligner/g2p.cpp
+        src/community_models/nyra_forced_aligner/ipa.cpp
+        src/community_models/nyra_forced_aligner/mecab.cpp
         src/community_models/nyra_forced_aligner/model.cpp
         src/community_models/nyra_forced_aligner/session.cpp
         src/community_models/nyra_forced_aligner/text.cpp
+        src/community_models/nyra_forced_aligner/unicode.cpp
+        src/community_models/nyra_forced_aligner/word_table.cpp
     INCLUDES
         engine/community_models/nyra_forced_aligner/session.h
     LOADERS
@@ -2716,11 +2721,20 @@ audiocpp_add_model(nyra_forced_aligner
     OBJECT_LIBRARIES
         utf8proc_vendor
 )
-# The Viterbi reproduces the reference decoder's float32 costs and tie-breaking.
 if(MSVC)
-    set_source_files_properties(src/community_models/nyra_forced_aligner/alignment.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    target_compile_options(engine_model_nyra_forced_aligner PRIVATE /utf-8)
+endif()
+# The Viterbi and the IPA unit distances reproduce the reference's float costs and tie-breaking.
+if(MSVC)
+    set_source_files_properties(
+        src/community_models/nyra_forced_aligner/alignment.cpp
+        src/community_models/nyra_forced_aligner/ipa.cpp
+        PROPERTIES COMPILE_OPTIONS "/fp:strict")
 else()
-    set_source_files_properties(src/community_models/nyra_forced_aligner/alignment.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(
+        src/community_models/nyra_forced_aligner/alignment.cpp
+        src/community_models/nyra_forced_aligner/ipa.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 audiocpp_add_model(sortformer_diar

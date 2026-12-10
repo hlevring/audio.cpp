@@ -40,18 +40,21 @@ PronunciationOverrides parse_pronunciation_overrides(const std::string & json, c
 // Transcript -> tokens with pronunciations, following the reference: the
 // English path (lexicon forms, cut-offs, event tags, phone_map manual
 // pronunciations) for models without meta.json "g2p", else the language
-// Pronouncer (normalised word keys, lexicon, NST lexicon with compound
-// splitting for kind "nordic"). Words only eSpeak could pronounce follow
-// `unknown_words`; event tags the model has no unit for are always skipped.
+// Pronouncer: normalised word keys (MeCab words for Japanese), the lexicon,
+// then the language's rules or data (NST lexicon with compound splitting,
+// German dictionary, Korean and Ukrainian spelling rules, Japanese readings)
+// with units the model lacks moved to the nearest ones it has. Words only
+// eSpeak NG (or pykakasi) could pronounce follow `unknown_words`; event tags
+// the model has no unit for are always skipped.
 Tokenization tokenize_transcript(
     const LanguageModel & model,
     const std::string & text,
     const PronunciationOverrides & overrides = {},
     UnknownWords unknown_words = UnknownWords::Skip);
 
-// Exposed for tests.
-std::string normalize_transcript(const std::string & text);
-std::optional<std::string> word_key(const std::string & raw);
+// Exposed for tests. strip_stress: Russian / Ukrainian stress accents are dropped.
+std::string normalize_transcript(const std::string & text, bool strip_stress = false);
+std::optional<std::string> word_key(const std::string & raw, bool strip_stress = false);
 std::optional<Pronunciation> nst_pronunciation(const LanguageModel & model, const std::string & word);
 
 }  // namespace engine::community_models::nyra_forced_aligner
