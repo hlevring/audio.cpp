@@ -37,16 +37,39 @@ Times are in seconds, rounded to milliseconds as in the reference `to_dict()`.
 
 ## Pronunciations
 
-Words are pronounced as the reference does, except for eSpeak:
+Words are pronounced as the reference does, except for eSpeak NG and pykakasi
+(both GPL). Every language starts from its model lexicon; then:
 
-- English (`en`): the model lexicon, cut-off fragments, event tags and the
-  `phone_map.json` manual pronunciations.
-- Danish (`da`) and other `nordic` languages: the model lexicon, then the NST
-  lexicon with compound splitting (longest known head, recursive tail,
-  linking morphemes).
+- English (`en`): cut-off fragments, event tags and the `phone_map.json`
+  manual pronunciations.
+- Danish (`da`), Swedish (`sv`): the NST lexicon with compound splitting
+  (longest known head, recursive tail, linking morphemes).
+- German (`de`): nyra's pronunciation dictionary (529,697 words, first
+  pronunciation), hyphenated words by their parts, mapped onto the German
+  units.
+- Japanese (`ja`): MeCab segmentation and readings over the bundled
+  UniDic-lite dictionary (the reference uses fugashi with the same
+  dictionary), kana to units by rule, Hepburn romaji or letter names for
+  Latin words, and a cut-off fragment read from the word it was cut from.
+- Korean (`ko`): hangul syllables with the standard pronunciation rules.
+- Ukrainian (`uk`): spelling rules.
+- Greek, Spanish, French, Italian, Dutch, Polish, Portuguese, Russian and
+  Turkish: the reference uses eSpeak NG for every word outside the model
+  lexicon, so only the lexicon applies.
 
-The reference falls back to eSpeak NG (GPL) for anything else; this port does
-not. By default (`unknown_words=estimate`) such a word is aligned as any
+Units a language's model lacks are mapped to the nearest phone by IPA
+features, as in the reference. Russian and Ukrainian transcripts have stress
+marks stripped, and mis-decoded UTF-8 (`Ã§` for `ç`) is repaired in every
+language. Words in another script (Cyrillic in a German or Japanese
+transcript) are not transliterated as the reference does with anyascii.
+
+On the FLEURS test transcripts this gives the reference's exact word keys and
+pronunciations, except that the words the reference sends to eSpeak NG or
+pykakasi have none: 0.1-0.9 % of words in most languages, 1.2-1.4 % in Greek
+and Polish and 3.0 % in German.
+
+The reference falls back to eSpeak NG for the rest; this port does not. By
+default (`unknown_words=estimate`) such a word is aligned as any
 sequence of one or more speech phones between its neighbours: a loop over the
 language's phones (silence and sound-event units excluded) in silence context,
 costing log(phone count) per phone. It is returned with `estimated: true`,
@@ -77,12 +100,18 @@ to the language's model. On the three parity clips the reference needed eSpeak
 for 3, 7 and 3 distinct words (out of 107, 117 and 374 tokens), mostly product
 names, English loanwords in Danish and web terms.
 
+## Packages
+
+The F16 (737 MB) and Q8_0 (525 MB) GGUF packages hold all 16 languages and
+download through the model manager from
+[`hlevring/audio.cpp-nyra-gguf`](https://huggingface.co/hlevring/audio.cpp-nyra-gguf).
+
 ## Stage and convert
 
-The model files are under the nyra health Non-Commercial license and cannot
-be downloaded through the model manager. Download the Hub repo at the revision
-the port was validated against, then stage the languages you need (needs
-`numpy` and `safetensors`):
+To build a package yourself, download the Hub repo at the revision the port
+was validated against, then stage the languages you need (needs `numpy` and
+`safetensors`; Japanese also needs the compiled UniDic-lite dictionary, from
+`pip install unidic-lite==1.0.8` or `--unidic-dir`):
 
 ```powershell
 hf download nyralabs/nyra_forced_aligner_multilingual `
@@ -90,8 +119,10 @@ hf download nyralabs/nyra_forced_aligner_multilingual `
   --local-dir models\nyra_forced_aligner_multilingual
 python tools\gguf\nyra_forced_aligner_convert.py `
   --source models\nyra_forced_aligner_multilingual `
-  --output-dir models\nyra_forced_aligner_staged --languages da,en
+  --output-dir models\nyra_forced_aligner_staged
 ```
+
+`--languages da,en` stages a subset.
 
 The staged directory loads directly as the safetensors package. To build a
 GGUF, keep the language tables in their stored types:
@@ -106,8 +137,7 @@ build\windows-vulkan-release\bin\audiocpp_gguf.exe `
   --output models\Nyra-Forced-Aligner-GGUF\nyra-forced-aligner-f16.gguf --type f16 --overwrite
 ```
 
-`--type q8_0` gives the Q8_0 package (285 MB with `da` and `en`, against 498 MB
-for F16).
+`--type q8_0` gives the Q8_0 package.
 
 ## Run
 
@@ -162,8 +192,11 @@ Session options:
   hour), and the emission costs and Viterbi trace grow with frames times the
   transcript's distinct pdfs, so align long recordings in segments of a few
   minutes.
-- Not ported: the reference's mojibake repair and stress stripping for
-  Russian/Ukrainian text, the WavLM English models, and the denoiser.
+- The Japanese tokenizer reproduces MeCab's lattice and Viterbi, including
+  its unknown-word grouping and tie-breaking; it matched fugashi on every
+  FLEURS Japanese transcript and on 4,000 random strings.
+- Not ported: eSpeak NG and pykakasi, anyascii transliteration, the WavLM
+  English models, and the denoiser.
 
 ## Parity
 
@@ -184,6 +217,15 @@ difference:
 Confidences differ by at most 0.003 on CPU with F16 weights and 0.07 with
 Q8_0 on Vulkan.
 
+The rule- and dictionary-based languages were checked on the first three
+FLEURS test clips each, against the reference with eSpeak NG and pykakasi
+disabled (no word in these clips needed them):
+
+| Package / backend | de | ja | ko | uk |
+| --- | --- | --- | --- | --- |
+| Safetensors or F16 GGUF, CPU | 98.4 %, 9 ms | 100 %, 0 ms | 100 %, 0 ms | 100 %, 0 ms |
+| Q8_0 GGUF, Vulkan | 97.6 %, 10 ms | 96.4 %, 10 ms | 98.8 %, 10 ms | 100 %, 0 ms |
+
 Measured on an Intel Core Ultra laptop (Arc 140T iGPU), Release build: the
 backbone takes 0.45x real time on CPU, 0.05-0.08x on Vulkan with F16 and
 0.04-0.05x with Q8_0. GMM scoring, graph and decode add about 1 % of the
@@ -192,18 +234,26 @@ audio duration with the CLI's default 4 threads.
 ## Tests
 
 ```powershell
-ctest --test-dir build\windows-vulkan-release -R nyra_forced_aligner_alignment_test
+ctest --test-dir build\windows-vulkan-release -R nyra_forced_aligner
 ```
 
-The component test `tests/nyra_forced_aligner/alignment_test.cpp` (built with
-`ENGINE_BUILD_TESTS=ON`) covers the dither
-generator, Python rounding, Danish word keys, NST compounds, pronunciation
-overrides, decoding a synthetic model (including an estimated word) and
-boundary correction. It needs no model files.
+The component tests (built with `ENGINE_BUILD_TESTS=ON`) need no model files.
+`tests/nyra_forced_aligner/alignment_test.cpp` covers the dither generator,
+Python rounding, Danish word keys, NST compounds, pronunciation overrides,
+decoding a synthetic model (including an estimated word) and boundary
+correction. `tests/nyra_forced_aligner/g2p_test.cpp` covers the German
+mapping, the Korean, Ukrainian and kana rules, romaji, nearest-unit fitting,
+text repair and the word table, with values from the reference.
+
+`nyra_forced_aligner_pronounce_probe` (with `ENGINE_BUILD_MODEL_TESTS=ON`,
+not built by default) writes the word keys and pronunciations of a package
+for a file of transcripts, one JSON line per transcript, for comparison with
+the reference `Pronouncer`.
 
 ## License
 
 The model files and the alignments they produce are licensed by nyra health
 for non-commercial use; commercial use needs a separate license from nyra
 health. The reference software is MIT, the XLS-R backbone Apache-2.0 upstream
-and the NST lexicon CC0. Do not redistribute converted packages.
+and the NST lexicon CC0. The Japanese packages include UniDic 2.1.2 from
+unidic-lite 1.0.8, used under its BSD license option (`ja/LICENSE.unidic`).
