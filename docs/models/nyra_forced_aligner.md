@@ -14,6 +14,9 @@ pronunciation graph with optional silence between words, and a beam Viterbi
 finds the best path. One package holds the backbone and every staged language;
 the request picks the language.
 
+CrisperWhisper can time its transcripts with this aligner: see
+[Forced-aligner word timing](crisperwhisper.md#forced-aligner-word-timing).
+
 ## Task and modes
 
 - Task: `align`

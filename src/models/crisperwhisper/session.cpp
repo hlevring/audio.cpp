@@ -1,4 +1,5 @@
 #include "engine/models/crisperwhisper/model.h"
+#include "engine/community_models/nyra_forced_aligner/session.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/audio/resampling.h"
@@ -18,6 +19,22 @@
 
 namespace engine::models::crisperwhisper {
 namespace {
+
+namespace nfa = engine::community_models::nyra_forced_aligner;
+
+constexpr const char * kWordTimingSchema = "crisperwhisper.word_timing.v1";
+
+std::string aligned_kind(const std::string & type) {
+    if (type == "w") return "word";
+    if (type == "f") return "filler";
+    if (type == "s") return "sound";
+    if (type == "c") return "cutoff";
+    return type;
+}
+
+double round_ms(double seconds) {
+    return std::round(seconds * 1000.0) / 1000.0;
+}
 
 class CrisperWhisperSession final : public runtime::RuntimeSessionBase,
     public runtime::IOfflineVoiceTaskSession, public runtime::IStreamingVoiceTaskSession {
@@ -41,6 +58,19 @@ public:
         weights_ = load_weights(*assets_, execution_context(), type);
         runtime_ = std::make_unique<CrisperWhisperEncoderDecoderRuntime>(*assets_, *weights_, execution_context(),
             attention);
+        if (const auto aligner_path = runtime::find_option(options.options, {"crisperwhisper.forced_aligner_path"})) {
+            runtime::SessionOptions aligner_options;
+            aligner_options.backend = options.backend;
+            for (const auto & [key, value] : options.options) {
+                if (key.rfind("nyra_forced_aligner.", 0) == 0) {
+                    aligner_options.options.emplace(key, value);
+                }
+            }
+            aligner_assets_ = nfa::load_nyra_forced_aligner_assets(*aligner_path);
+            aligner_ = std::make_unique<nfa::NyraForcedAlignerSession>(
+                runtime::TaskSpec{runtime::VoiceTaskKind::Alignment, runtime::RunMode::Offline},
+                aligner_options, aligner_assets_, runtime::require_model_contract("nyra_forced_aligner"));
+        }
     }
     std::string family() const override { return "crisperwhisper"; }
     runtime::VoiceTaskKind task_kind() const override { return task_; }
@@ -109,6 +139,11 @@ public:
                 }
                 result_.text_output->text += word.text;
             }
+            if (forced_timing_) {
+                apply_forced_alignment(aligned);
+            }
+        } else if (forced_timing_) {
+            apply_forced_alignment(committed_);
         }
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start_time_));
         auto result = std::move(result_);
@@ -121,6 +156,7 @@ public:
         audio_.clear();
         chunks_.clear();
         words_.clear();
+        committed_.clear();
         publisher_.reset();
         result_ = {};
     }
@@ -145,7 +181,12 @@ private:
         max_tokens_ = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(256);
         return_timestamps_ = runtime::parse_bool_option(
             runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
-        return_timestamps_ = return_timestamps_ || task_ == runtime::VoiceTaskKind::Alignment;
+        forced_timing_ = runtime::find_option(request.options, {"timing_method"}).value_or("attention") == "forced_aligner";
+        if (forced_timing_ && aligner_ == nullptr) {
+            throw std::runtime_error("CrisperWhisper timing_method=forced_aligner requires --session-option "
+                "crisperwhisper.forced_aligner_path=<nyra forced aligner package>");
+        }
+        return_timestamps_ = return_timestamps_ || forced_timing_ || task_ == runtime::VoiceTaskKind::Alignment;
         const auto & audio = *request.audio_input;
         sample_rate_ = audio.sample_rate;
         audio_ = audio::convert_interleaved_audio_to_mono_linear_resampled(
@@ -244,6 +285,7 @@ private:
             const auto before_next = static_cast<size_t>(overlap - words.begin());
             keep = placed ? (plain ? before_next : std::max(count_drop, before_next)) : count_drop;
         }
+        const double offset = static_cast<double>(span.copy_start_sample) / 16000;
         for (size_t i = 0; i < keep; ++i) {
             const auto & word = words[i];
             words_.push_back(word.text);
@@ -251,8 +293,11 @@ private:
                 result_.text_output->text += ' ';
             }
             result_.text_output->text += word.text;
+            if (forced_timing_ && task_ == runtime::VoiceTaskKind::Asr) {
+                committed_.push_back(word.start >= 0 ? CrisperWhisperWord{word.text, word.start + offset, word.end + offset}
+                                                     : CrisperWhisperWord{word.text});
+            }
             if (return_timestamps_ && word.start >= 0) {
-                const double offset = static_cast<double>(span.copy_start_sample) / 16000;
                 runtime::WordTimestamp timed;
                 timed.word = word.text;
                 timed.span = {std::llround((word.start + offset) * sample_rate_),
@@ -277,6 +322,93 @@ private:
         }
         ++next_chunk_;
     }
+    // Re-times `words` with the nyra forced aligner over the whole input, like CrisperWhisper's
+    // timing_method="forced_aligner". A language the aligner package lacks, or an alignment that fails, keeps the
+    // attention timings; the word_timing output then reports timing_method attention.
+    void apply_forced_alignment(const std::vector<CrisperWhisperWord> & words) {
+        const auto align_start = std::chrono::steady_clock::now();
+        const auto language = nfa::normalize_language_code(language_);
+        std::string method = "attention";
+        auto timed = retime_words(words, {});
+        std::string text;
+        for (const auto & word : words) {
+            text += (text.empty() ? "" : " ") + word.text;
+        }
+        if (aligner_assets_->languages.count(language) == 0) {
+            trace(debug::LogLevel::Warning, "crisperwhisper", "the forced aligner package has no language " +
+                language + "; keeping attention word timings");
+        } else if (!io::trim_ascii_whitespace(text).empty()) {
+            try {
+                runtime::TaskRequest request;
+                request.audio_input = runtime::AudioBuffer{};
+                request.audio_input->samples = audio_;
+                request.audio_input->sample_rate = 16000;
+                request.audio_input->channels = 1;
+                request.text_input = runtime::Transcript{text, language};
+                aligner_->prepare(runtime::build_preparation_request(request));
+                const auto aligned = aligner_->run(request);
+                const auto & items = aligned.custom_schema_output->data.require("words").as_array();
+                if (items.size() != aligned.word_timestamps.size()) {
+                    throw std::runtime_error("forced aligner word lists disagree");
+                }
+                std::vector<CrisperWhisperAlignedPiece> pieces(items.size());
+                for (size_t i = 0; i < items.size(); ++i) {
+                    auto & piece = pieces[i];
+                    piece.text = aligned.word_timestamps[i].word;
+                    piece.start = items[i].require("start").as_number();
+                    piece.end = items[i].require("end").as_number();
+                    piece.confidence = aligned.word_timestamps[i].confidence;
+                    piece.estimated = items[i].require("estimated").as_bool();
+                    piece.kind = aligned_kind(items[i].require("type").as_string());
+                    for (const auto & phone : items[i].require("phones").as_array()) {
+                        piece.phones.push_back({phone.require("phone").as_string(), phone.require("start").as_number(),
+                            phone.require("end").as_number()});
+                    }
+                }
+                timed = retime_words(words, pieces, language == "ja");
+                method = "forced_aligner";
+            } catch (const std::runtime_error & error) {
+                trace(debug::LogLevel::Warning, "crisperwhisper", std::string("forced alignment failed (") +
+                    error.what() + "); keeping attention word timings");
+            }
+        }
+        result_.word_timestamps.clear();
+        io::json::Value::Array items;
+        for (const auto & word : timed) {
+            runtime::WordTimestamp out;
+            out.word = word.text;
+            out.span = {std::llround(word.start * sample_rate_), std::llround(word.end * sample_rate_)};
+            out.confidence = word.confidence;
+            result_.word_timestamps.push_back(std::move(out));
+            io::json::Value::Object item{
+                {"word", io::json::Value::make_string(word.text)},
+                {"start", io::json::Value::make_number(round_ms(word.start))},
+                {"end", io::json::Value::make_number(round_ms(word.end))},
+                {"timing_source", io::json::Value::make_string(word.forced ? "forced_aligner" : "attention")},
+            };
+            if (word.forced) {
+                io::json::Value::Array phones;
+                for (const auto & phone : word.phones) {
+                    phones.push_back(io::json::Value::make_object({
+                        {"phone", io::json::Value::make_string(phone.phone)},
+                        {"start", io::json::Value::make_number(round_ms(phone.start))},
+                        {"end", io::json::Value::make_number(round_ms(phone.end))},
+                    }));
+                }
+                item.emplace("confidence", io::json::Value::make_number(round_ms(word.confidence)));
+                item.emplace("estimated", io::json::Value::make_bool(word.estimated));
+                item.emplace("kind", io::json::Value::make_string(word.kind));
+                item.emplace("phones", io::json::Value::make_array(std::move(phones)));
+            }
+            items.push_back(io::json::Value::make_object(std::move(item)));
+        }
+        result_.custom_schema_output = runtime::CustomSchemaOutput{kWordTimingSchema, io::json::Value::make_object({
+            {"timing_method", io::json::Value::make_string(method)},
+            {"language", io::json::Value::make_string(language)},
+            {"words", io::json::Value::make_array(std::move(items))},
+        })};
+        debug::timing_log_scalar("crisperwhisper.forced_alignment_ms", debug::elapsed_ms(align_start));
+    }
     audio::AudioChunkSpan make_span(int64_t start) const {
         audio::AudioChunkSpan span;
         span.index = static_cast<int64_t>(chunks_.size());
@@ -293,6 +425,8 @@ private:
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::unique_ptr<CrisperWhisperWeights> weights_;
     std::unique_ptr<CrisperWhisperEncoderDecoderRuntime> runtime_;
+    std::shared_ptr<const nfa::NyraForcedAlignerAssets> aligner_assets_;
+    std::unique_ptr<nfa::NyraForcedAlignerSession> aligner_;
     runtime::RunMode mode_;
     runtime::VoiceTaskKind task_;
     std::string language_, transcription_mode_, transcript_;
@@ -302,11 +436,13 @@ private:
     std::vector<float> audio_;
     std::vector<audio::AudioChunkSpan> chunks_;
     std::vector<std::string> words_;
+    std::vector<CrisperWhisperWord> committed_;  // timing_method=forced_aligner: every committed word, input seconds
     runtime::PartialTextPublisher publisher_;
     runtime::TaskResult result_;
     size_t next_chunk_ = 0;
     bool started_ = false;
     bool return_timestamps_ = false;
+    bool forced_timing_ = false;
     std::chrono::steady_clock::time_point start_time_;
 };
 

@@ -2482,6 +2482,7 @@ audiocpp_add_model(crisperwhisper
     SOURCES
         src/models/crisperwhisper/assets.cpp
         src/models/crisperwhisper/alignment.cpp
+        src/models/crisperwhisper/forced_alignment.cpp
         src/models/crisperwhisper/transcript_alignment.cpp
         src/models/crisperwhisper/whisper_runtime.cpp
         src/models/crisperwhisper/seek.cpp
@@ -2490,6 +2491,8 @@ audiocpp_add_model(crisperwhisper
         engine/models/crisperwhisper/model.h
     LOADERS
         engine::models::crisperwhisper::make_crisperwhisper_loader
+    DEPENDS
+        nyra_forced_aligner
 )
 
 audiocpp_add_model(owsm

@@ -62,6 +62,41 @@ std::vector<CrisperWhisperWord> align_words(const CrisperWhisperAssets & assets,
 std::vector<CrisperWhisperWord> align_transcript(const std::string & text,
     const std::vector<CrisperWhisperWord> & hypothesis, double duration);
 
+// timing_method=forced_aligner: the committed words re-timed by the nyra forced aligner, as
+// crisperwhisper.alignment.ForcedAligner.refine does. Times are seconds of the input.
+struct CrisperWhisperPhone {
+    std::string phone;
+    double start = 0.0, end = 0.0;
+};
+
+// One word of the aligner output: a whitespace piece of the transcript as written, in transcript order.
+// The aligner leaves out only pieces it cannot pronounce.
+struct CrisperWhisperAlignedPiece {
+    std::string text;
+    double start = 0.0, end = 0.0;
+    float confidence = 0.0f;
+    bool estimated = false;  // no pronunciation: timed as any sequence of speech phones
+    std::string kind;        // word, filler, sound or cutoff
+    std::vector<CrisperWhisperPhone> phones;
+};
+
+struct CrisperWhisperTimedWord {
+    std::string text;
+    double start = 0.0, end = 0.0;
+    float confidence = 0.0f;
+    bool forced = false;  // false: no aligner output, the attention timing clamped between the aligned neighbours
+    bool estimated = false;
+    std::string kind;
+    std::vector<CrisperWhisperPhone> phones;
+};
+
+// One output word per input word. A word gets the span of its pieces and their lowest confidence; a word
+// without pieces keeps its attention timing (start < 0: none) inside the gap left by its neighbours. A piece is
+// a whitespace-separated part of a word, or with words_inside_pieces (Japanese, which the aligner splits into
+// MeCab words) a run of text inside one. Throws when the pieces do not follow the words.
+std::vector<CrisperWhisperTimedWord> retime_words(const std::vector<CrisperWhisperWord> & words,
+    const std::vector<CrisperWhisperAlignedPiece> & aligned, bool words_inside_pieces = false);
+
 // Long-form seek planning (audio_chunk_mode=auto). Positions are 16 kHz samples of the input; word times are seconds
 // from the window start. Kept apart from the session so it can be checked on synthetic windows.
 struct CrisperWhisperSeekWindow {

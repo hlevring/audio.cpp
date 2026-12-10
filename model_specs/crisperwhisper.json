@@ -123,7 +123,22 @@
       "partial_results"
     ]
   },
-  "dependencies": [],
+  "dependencies": [
+    {
+      "kind": "model",
+      "family": "nyra_forced_aligner",
+      "scope": "session",
+      "option": "forced_aligner_path",
+      "required": false,
+      "required_when": [
+        {
+          "scope": "request",
+          "option_key": "timing_method",
+          "equals": "forced_aligner"
+        }
+      ]
+    }
+  ],
   "options": {
     "request": [
       {
@@ -132,6 +147,17 @@
         "type": "bool",
         "description": "Return word-level timestamps.",
         "default": false
+      },
+      {
+        "name": "timing_method",
+        "required": false,
+        "type": "enum",
+        "values": [
+          "attention",
+          "forced_aligner"
+        ],
+        "description": "How word timestamps are timed. attention uses the decoder's cross-attention. forced_aligner (implies return_timestamps) re-times the committed words with the nyra forced aligner loaded by forced_aligner_path over the whole input, and adds the crisperwhisper.word_timing.v1 output with per-word timing_source, confidence, kind and phones; languages the aligner package lacks, and failed alignments, keep attention timings. Offline results only; streaming events keep attention timings.",
+        "default": "attention"
       },
       {
         "name": "audio_chunk_mode",
@@ -225,6 +251,12 @@
         ],
         "description": "Encoder self-attention lowering. auto uses flash attention where the backend supports it (no [heads, 1500, 1500] score tensor); eager keeps explicit matmul + softmax.",
         "default": "auto"
+      },
+      {
+        "name": "forced_aligner_path",
+        "required": false,
+        "type": "path",
+        "description": "nyra forced aligner package (GGUF or staged directory) used by timing_method=forced_aligner. It runs on the session backend; nyra_forced_aligner.* session options are passed to it."
       }
     ],
     "load": []
@@ -286,6 +318,42 @@
         "CrisperWhisper2.0-GGUF/crisperwhisper-2-large-q4_k.gguf"
       ],
       "strip_prefix": "CrisperWhisper2.0-GGUF"
+    },
+    {
+      "id": "crisperwhisper_2_turbo_f16",
+      "display_name": "CrisperWhisper 2.0 Turbo GGUF F16",
+      "description": "nyralabs/CrisperWhisper2.0_turbo (32 encoder and 4 decoder layers) converted to audio.cpp GGUF; nyra health non-commercial research license.",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "CrisperWhisper2.0-Turbo-GGUF",
+      "files": [
+        "CrisperWhisper2.0-Turbo-GGUF/crisperwhisper-2-turbo-f16.gguf"
+      ],
+      "strip_prefix": "CrisperWhisper2.0-Turbo-GGUF",
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "hlevring/audio.cpp-nyra-gguf",
+        "revision": "3e212b25c41bafb0d343c08dde4a9b1fae5de9be",
+        "gated": false
+      }
+    },
+    {
+      "id": "crisperwhisper_2_turbo_q8_0",
+      "display_name": "CrisperWhisper 2.0 Turbo GGUF Q8_0",
+      "description": "nyralabs/CrisperWhisper2.0_turbo (32 encoder and 4 decoder layers) converted to audio.cpp GGUF; nyra health non-commercial research license.",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "CrisperWhisper2.0-Turbo-GGUF",
+      "files": [
+        "CrisperWhisper2.0-Turbo-GGUF/crisperwhisper-2-turbo-q8_0.gguf"
+      ],
+      "strip_prefix": "CrisperWhisper2.0-Turbo-GGUF",
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "hlevring/audio.cpp-nyra-gguf",
+        "revision": "3e212b25c41bafb0d343c08dde4a9b1fae5de9be",
+        "gated": false
+      }
     },
     {
       "id": "whisper_large_v3_turbo_q8_0",
