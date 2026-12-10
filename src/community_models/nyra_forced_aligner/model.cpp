@@ -313,7 +313,102 @@ void parse_boundary_correction(const std::filesystem::path & language_dir, const
     model.boundary_correction = out;
 }
 
-void parse_g2p(const std::filesystem::path & language_dir, const Value & meta, LanguageModel & model) {
+// g2p.json names the reference's data file; the staged package holds it as a sorted TSV.
+std::string staged_tsv(const Value & config, const char * key) {
+    const std::string name = config.require(key).as_string();
+    if (name.size() < 4 || name.compare(name.size() - 4, 4, ".tsv") != 0) {
+        throw std::runtime_error("nyra forced aligner needs " + name +
+                                 " staged as a TSV; restage the model with tools/gguf/nyra_forced_aligner_convert.py");
+    }
+    return name;
+}
+
+template <typename T>
+std::vector<T> read_typed_tensor(const assets::TensorSource & weights, const std::string & name, ggml_type expected,
+                                 size_t columns) {
+    const auto raw = weights.require_tensor_data(name);
+    if (assets::ggml_type_for_tensor_dtype(raw.metadata.dtype) != expected || raw.bytes.size() % sizeof(T) != 0) {
+        throw std::runtime_error("nyra forced aligner tensor " + name + " has dtype " + raw.metadata.dtype +
+                                 ", expected " + ggml_type_name(expected));
+    }
+    std::vector<T> out(raw.bytes.size() / sizeof(T));
+    std::memcpy(out.data(), raw.bytes.data(), raw.bytes.size());
+    if (columns != 0 && out.size() % columns != 0) {
+        throw std::runtime_error("nyra forced aligner tensor " + name + " must have " + std::to_string(columns) +
+                                 " columns");
+    }
+    return out;
+}
+
+std::vector<MecabEntry> read_mecab_entries(const assets::TensorSource & weights, const std::string & prefix,
+                                           size_t prons) {
+    const auto ids = read_typed_tensor<int16_t>(weights, prefix + "_entries", GGML_TYPE_I16, 3);
+    const auto features = read_typed_tensor<int32_t>(weights, prefix + "_features", GGML_TYPE_I32, 2);
+    if (ids.size() / 3 != features.size() / 2) {
+        throw std::runtime_error("nyra forced aligner " + prefix + "_entries and _features differ in length");
+    }
+    std::vector<MecabEntry> out(ids.size() / 3);
+    for (size_t i = 0; i < out.size(); ++i) {
+        const int32_t pron = features[2 * i];
+        const int32_t pos = features[2 * i + 1];
+        if (pron < -1 || pron >= static_cast<int32_t>(prons) || pos < 0 || pos > 2) {
+            throw std::runtime_error("nyra forced aligner " + prefix + "_features entry " + std::to_string(i) +
+                                     " is out of range");
+        }
+        out[i] = MecabEntry{ids[3 * i], ids[3 * i + 1], ids[3 * i + 2], pron, static_cast<MecabPos>(pos)};
+    }
+    return out;
+}
+
+// mecab.json + "<code>.mecab_*" tensors: the compiled UniDic-lite dictionary
+// as staged by tools/gguf/nyra_forced_aligner_convert.py.
+std::shared_ptr<const MecabDictionary> load_mecab(const std::filesystem::path & path, const std::string & code,
+                                                  const assets::TensorSource & weights) {
+    if (!std::filesystem::exists(path)) {
+        throw std::runtime_error("nyra forced aligner Japanese needs the staged MeCab dictionary (" + path.string() +
+                                 "); restage the model with tools/gguf/nyra_forced_aligner_convert.py");
+    }
+    const auto config = io::json::parse(read_file(path));
+    auto dic = std::make_shared<MecabDictionary>();
+    for (const auto & pron : config.require("prons").as_array()) {
+        dic->prons.push_back(pron.as_string());
+    }
+    dic->left_size = static_cast<int32_t>(config.require("left_size").as_i64());
+    dic->right_size = static_cast<int32_t>(config.require("right_size").as_i64());
+    if (const auto * grouping = config.find("max_grouping_size")) {
+        dic->max_grouping_size = static_cast<int32_t>(grouping->as_i64());
+    }
+    const std::string prefix = code + ".mecab";
+    dic->darts = read_typed_tensor<int32_t>(weights, prefix + "_darts", GGML_TYPE_I32, 2);
+    dic->entries = read_mecab_entries(weights, prefix, dic->prons.size());
+    dic->unknown = read_mecab_entries(weights, prefix + "_unknown", dic->prons.size());
+    dic->matrix = read_typed_tensor<int16_t>(weights, prefix + "_matrix", GGML_TYPE_I16, 0);
+    if (dic->left_size <= 0 || dic->right_size <= 0 ||
+        dic->matrix.size() != static_cast<size_t>(dic->left_size) * static_cast<size_t>(dic->right_size)) {
+        throw std::runtime_error("nyra forced aligner MeCab matrix does not match left_size x right_size");
+    }
+    const auto char_info = read_typed_tensor<int32_t>(weights, prefix + "_char_info", GGML_TYPE_I32, 0);
+    dic->char_info.assign(char_info.begin(), char_info.end());
+    for (const auto & category : config.require("categories").as_array()) {
+        const auto & unknown = category.require("unknown").as_array();
+        MecabCategory out{static_cast<int32_t>(unknown.at(0).as_i64()), static_cast<int32_t>(unknown.at(1).as_i64())};
+        if (out.unknown_begin < 0 || out.unknown_count < 0 ||
+            static_cast<size_t>(out.unknown_begin) + static_cast<size_t>(out.unknown_count) > dic->unknown.size()) {
+            throw std::runtime_error("nyra forced aligner MeCab category " + category.require("name").as_string() +
+                                     " names unknown entries out of range");
+        }
+        dic->categories.push_back(out);
+    }
+    for (const auto & entry : dic->entries) {
+        if (entry.left_id < 0 || entry.right_id < 0 || entry.left_id >= dic->right_size || entry.right_id >= dic->left_size) {
+            throw std::runtime_error("nyra forced aligner MeCab entry connection id out of range");
+        }
+    }
+    return dic;
+}
+
+void parse_g2p(const std::filesystem::path & language_dir, const Value & meta, const std::string & code,
+               const assets::TensorSource & weights, LanguageModel & model) {
     const auto * g2p = meta.find("g2p");
     if (g2p == nullptr || g2p->is_null()) {
         const auto phone_map_path = language_dir / "phone_map.json";
@@ -328,22 +423,36 @@ void parse_g2p(const std::filesystem::path & language_dir, const Value & meta, L
         return;
     }
     model.g2p_kind = g2p->require("kind").as_string();
-    if (model.g2p_kind != "nordic") {
-        return;
-    }
-    const auto config = io::json::parse(read_file(language_dir / "g2p.json"));
-    const std::string lexicon_name = config.require("lexicon").as_string();
-    if (lexicon_name.size() > 3 && lexicon_name.compare(lexicon_name.size() - 3, 3, ".gz") == 0) {
-        throw std::runtime_error("nyra forced aligner needs the staged (uncompressed) " + lexicon_name +
-                                 "; stage the model with tools/gguf/nyra_forced_aligner_convert.py");
-    }
-    for_each_line(read_file(language_dir / lexicon_name), [&](const std::string & line) {
-        const size_t tab = line.find('\t');
-        if (tab == std::string::npos) {
-            return;
+    if (model.g2p_kind == "nordic") {
+        const auto config = io::json::parse(read_file(language_dir / "g2p.json"));
+        model.nst_lexicon = WordTable::from_tsv(read_file(language_dir / staged_tsv(config, "lexicon")));
+    } else if (model.g2p_kind == "german") {
+        const auto config = io::json::parse(read_file(language_dir / "g2p.json"));
+        model.german.dictionary = WordTable::from_tsv(read_file(language_dir / staged_tsv(config, "dictionary")));
+        if (const auto * map = config.find("map")) {
+            for (const auto & [phone, target] : map->as_object()) {
+                Units units;
+                if (target.is_string()) {
+                    units.push_back(target.as_string());
+                } else {
+                    for (const auto & unit : target.as_array()) {
+                        units.push_back(unit.as_string());
+                    }
+                }
+                model.german.map.emplace(phone, std::move(units));
+            }
         }
-        model.nst_lexicon.insert_or_assign(line.substr(0, tab), split_phones(line.substr(tab + 1)));
-    });
+        if (const auto * drop = config.find("drop")) {
+            for (const auto & phone : drop->as_array()) {
+                model.german.drop.insert(phone.as_string());
+            }
+        }
+        if (const auto * collapse = config.find("collapse_repeats")) {
+            model.german.collapse_repeats = collapse->as_bool();
+        }
+    } else if (model.g2p_kind == "japanese") {
+        model.mecab = load_mecab(language_dir / "mecab.json", code, weights);
+    }
 }
 
 }  // namespace
@@ -502,7 +611,7 @@ std::shared_ptr<const LanguageModel> load_language_model(
     parse_transition_model(code, weights, *model);
     parse_lexicon(language_dir / "lexicon.txt", *model);
     parse_boundary_correction(language_dir, meta, *model);
-    parse_g2p(language_dir, meta, *model);
+    parse_g2p(language_dir, meta, code, weights, *model);
     return model;
 }
 

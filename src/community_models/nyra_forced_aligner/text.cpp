@@ -1,120 +1,28 @@
 #include "engine/community_models/nyra_forced_aligner/text.h"
 
+#include "engine/community_models/nyra_forced_aligner/g2p.h"
+#include "engine/community_models/nyra_forced_aligner/ipa.h"
 #include "engine/framework/io/json.h"
+#include "unicode.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <map>
+#include <set>
 #include <stdexcept>
-#include <unordered_set>
-
-#include <utf8proc.h>
 
 namespace engine::community_models::nyra_forced_aligner {
 
 namespace {
 
-using CodePoints = std::u32string;
-
-CodePoints decode(const std::string & text) {
-    CodePoints out;
-    out.reserve(text.size());
-    const auto * bytes = reinterpret_cast<const utf8proc_uint8_t *>(text.data());
-    utf8proc_ssize_t pos = 0;
-    const auto size = static_cast<utf8proc_ssize_t>(text.size());
-    while (pos < size) {
-        utf8proc_int32_t cp = 0;
-        const utf8proc_ssize_t n = utf8proc_iterate(bytes + pos, size - pos, &cp);
-        if (n <= 0) {
-            out.push_back(0xFFFD);
-            ++pos;
-            continue;
-        }
-        out.push_back(static_cast<char32_t>(cp));
-        pos += n;
-    }
-    return out;
-}
-
-std::string encode(const CodePoints & cps) {
-    std::string out;
-    out.reserve(cps.size());
-    utf8proc_uint8_t buffer[4];
-    for (const char32_t cp : cps) {
-        const utf8proc_ssize_t n = utf8proc_encode_char(static_cast<utf8proc_int32_t>(cp), buffer);
-        out.append(reinterpret_cast<const char *>(buffer), static_cast<size_t>(n));
-    }
-    return out;
-}
-
-// Python's re \w for str patterns: letters, numbers and the underscore.
-bool is_word(char32_t cp) {
-    if (cp == U'_') {
-        return true;
-    }
-    switch (utf8proc_category(static_cast<utf8proc_int32_t>(cp))) {
-        case UTF8PROC_CATEGORY_LU:
-        case UTF8PROC_CATEGORY_LL:
-        case UTF8PROC_CATEGORY_LT:
-        case UTF8PROC_CATEGORY_LM:
-        case UTF8PROC_CATEGORY_LO:
-        case UTF8PROC_CATEGORY_ND:
-        case UTF8PROC_CATEGORY_NL:
-        case UTF8PROC_CATEGORY_NO:
-            return true;
-        default:
-            return false;
-    }
-}
-
-// Python's str.split() separators.
-bool is_space(char32_t cp) {
-    if ((cp >= 0x09 && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x1F) || cp == 0x85) {
-        return true;
-    }
-    switch (utf8proc_category(static_cast<utf8proc_int32_t>(cp))) {
-        case UTF8PROC_CATEGORY_ZS:
-        case UTF8PROC_CATEGORY_ZL:
-        case UTF8PROC_CATEGORY_ZP:
-            return true;
-        default:
-            return false;
-    }
-}
+using unicode::CodePoints;
+using unicode::decode;
+using unicode::encode;
+using unicode::is_word;
+using unicode::lower;
+using unicode::split;
 
 bool is_ascii_alpha(char32_t cp) {
     return (cp >= U'A' && cp <= U'Z') || (cp >= U'a' && cp <= U'z');
-}
-
-CodePoints lower(const CodePoints & cps) {
-    CodePoints out(cps);
-    for (auto & cp : out) {
-        cp = static_cast<char32_t>(utf8proc_tolower(static_cast<utf8proc_int32_t>(cp)));
-    }
-    return out;
-}
-
-std::string lower(const std::string & text) {
-    return encode(lower(decode(text)));
-}
-
-std::vector<CodePoints> split(const CodePoints & text) {
-    std::vector<CodePoints> out;
-    size_t i = 0;
-    while (i < text.size()) {
-        while (i < text.size() && is_space(text[i])) {
-            ++i;
-        }
-        size_t j = i;
-        while (j < text.size() && !is_space(text[j])) {
-            ++j;
-        }
-        if (j > i) {
-            out.emplace_back(text.substr(i, j - i));
-        }
-        i = j;
-    }
-    return out;
 }
 
 // re.sub(r"^[^KEEP]+|[^KEEP]+$", "", s) for a keep predicate.
@@ -134,6 +42,25 @@ CodePoints strip_edges(const CodePoints & s, LeadKeep && lead_keep, TailKeep && 
 CodePoints strip_chars(const CodePoints & s, const CodePoints & chars) {
     const auto keep = [&](char32_t cp) { return chars.find(cp) == CodePoints::npos; };
     return strip_edges(s, keep, keep);
+}
+
+Pronunciation split_units_view(std::string_view value) {
+    Pronunciation out;
+    size_t i = 0;
+    while (i < value.size()) {
+        while (i < value.size() && value[i] == ' ') {
+            ++i;
+        }
+        size_t j = i;
+        while (j < value.size() && value[j] != ' ') {
+            ++j;
+        }
+        if (j > i) {
+            out.emplace_back(value.substr(i, j - i));
+        }
+        i = j;
+    }
+    return out;
 }
 
 bool all_known(const LanguageModel & model, const Pronunciation & pron) {
@@ -351,7 +278,7 @@ Tokenization tokenize_english(
     return out;
 }
 
-// ---- Pronouncer path (lang/__init__.py, lang/units.py, lang/nordic.py) -----
+// ---- Pronouncer path (lang/__init__.py, lang/units.py) ---------------------
 
 const std::map<std::string, std::string> & sound_units() {
     static const std::map<std::string, std::string> table = {
@@ -360,6 +287,11 @@ const std::map<std::string, std::string> & sound_units() {
         {"yawn", "YWN"}, {"noise", "NSN"}, {"crying", "CRY"}, {"scream", "SCR"}, {"sneeze", "SNZ"},
     };
     return table;
+}
+
+// lang/__init__.py STRIP_STRESS: stress accents written in the text are not part of the word.
+bool strips_stress(const std::string & language) {
+    return language == "ru" || language == "uk";
 }
 
 // "[Name]" with ASCII letters only -> lower-case name.
@@ -375,7 +307,8 @@ std::optional<CodePoints> tag_name(const CodePoints & w) {
     return lower(w.substr(1, w.size() - 2));
 }
 
-CodePoints normalize_code_points(const CodePoints & text) {
+// units.normalise()
+CodePoints normalize_code_points(const CodePoints & text, bool strip_stress) {
     CodePoints mapped;
     mapped.reserve(text.size());
     for (const char32_t cp : text) {
@@ -389,26 +322,28 @@ CodePoints normalize_code_points(const CodePoints & text) {
                 mapped.push_back(cp);
         }
     }
-    const std::string utf8 = encode(mapped);
-    utf8proc_uint8_t * nfc = utf8proc_NFC(reinterpret_cast<const utf8proc_uint8_t *>(utf8.c_str()));
-    if (nfc == nullptr) {
-        throw std::runtime_error("nyra forced aligner could not NFC-normalise the transcript");
-    }
-    const CodePoints composed = decode(reinterpret_cast<const char *>(nfc));
-    std::free(nfc);
     CodePoints joined;
-    for (const auto & word : split(composed)) {
+    for (const auto & word : split(unicode::nfc(mapped))) {
         if (!joined.empty()) {
             joined.push_back(U' ');
         }
-        joined += word;
+        joined += unicode::fix_mojibake(word);
     }
-    return joined;
+    if (!strip_stress) {
+        return joined;
+    }
+    CodePoints unstressed;
+    for (const char32_t cp : unicode::nfd(joined)) {
+        if (cp != 0x0301 && cp != 0x0300) {
+            unstressed.push_back(cp);
+        }
+    }
+    return unicode::nfc(unstressed);
 }
 
 // units.tokens() for one whitespace-free token.
-std::optional<std::string> unit_token(const CodePoints & raw_token) {
-    const CodePoints text = normalize_code_points(raw_token);
+std::optional<std::string> unit_token(const CodePoints & raw_token, bool strip_stress) {
+    const CodePoints text = normalize_code_points(raw_token, strip_stress);
     if (text.find(char32_t{0xFFFD}) != CodePoints::npos) {
         return std::nullopt;
     }
@@ -445,12 +380,39 @@ std::optional<std::string> unit_token(const CodePoints & raw_token) {
     return encode(trimmed);
 }
 
-std::optional<Pronunciation> nst_compound(
-    const LanguageModel & model,
-    const CodePoints & word,
-    int depth) {
-    if (const auto it = model.nst_lexicon.find(encode(word)); it != model.nst_lexicon.end()) {
-        return it->second;
+std::optional<std::string> pronouncer_key(const CodePoints & raw, bool strip_stress) {
+    if (!raw.empty() && raw.front() == U'[') {
+        return unit_token(raw, strip_stress);
+    }
+    // r"^(.*\w)-+([^\w\[\]*]*)$": a cut-off ends in hyphens after its last word character.
+    size_t last_word = CodePoints::npos;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (is_word(raw[i])) {
+            last_word = i;
+        }
+    }
+    bool cutoff = last_word != CodePoints::npos && last_word + 1 < raw.size() && raw[last_word + 1] == U'-';
+    if (cutoff) {
+        for (size_t i = last_word + 2; i < raw.size(); ++i) {
+            if (raw[i] == U'[' || raw[i] == U']' || raw[i] == U'*') {
+                cutoff = false;
+                break;
+            }
+        }
+    }
+    return unit_token(cutoff ? raw.substr(0, last_word + 1) + U"*" : raw, strip_stress);
+}
+
+std::optional<Pronunciation> nst_compound(const LanguageModel & model, const CodePoints & word, int depth) {
+    const auto lookup = [&](const CodePoints & w) -> std::optional<Pronunciation> {
+        const auto value = model.nst_lexicon.find(encode(w));
+        if (!value.has_value()) {
+            return std::nullopt;
+        }
+        return split_units_view(*value);
+    };
+    if (auto direct = lookup(word)) {
+        return direct;
     }
     if (depth > 3 || word.size() < 6) {
         return std::nullopt;
@@ -459,25 +421,23 @@ std::optional<Pronunciation> nst_compound(
     static const std::vector<CodePoints> swedish_links = {U"s", U"e", U"a", U"u", U"o"};
     const auto & links = model.language == "sv" ? swedish_links : danish_links;
     for (size_t k = word.size() - 3; k > 2; --k) {
-        const auto head = model.nst_lexicon.find(encode(word.substr(0, k)));
-        if (head == model.nst_lexicon.end()) {
+        const auto head = lookup(word.substr(0, k));
+        if (!head.has_value()) {
             continue;
         }
         const CodePoints tail = word.substr(k);
         if (auto rest = nst_compound(model, tail, depth + 1)) {
-            Pronunciation out = head->second;
+            Pronunciation out = *head;
             out.insert(out.end(), rest->begin(), rest->end());
             return out;
         }
         for (const auto & link : links) {
             if (tail.size() > link.size() + 2 && tail.compare(0, link.size(), link) == 0) {
                 if (auto rest = nst_compound(model, tail.substr(link.size()), depth + 1)) {
-                    const auto link_pron = model.nst_lexicon.find(encode(link));
-                    if (link_pron == model.nst_lexicon.end()) {
-                        continue;
-                    }
-                    Pronunciation out = head->second;
-                    out.insert(out.end(), link_pron->second.begin(), link_pron->second.end());
+                    // The reference reads a link missing from the lexicon with eSpeak NG; without it the link is silent.
+                    const Pronunciation link_pron = lookup(link).value_or(Pronunciation{});
+                    Pronunciation out = *head;
+                    out.insert(out.end(), link_pron.begin(), link_pron.end());
                     out.insert(out.end(), rest->begin(), rest->end());
                     return out;
                 }
@@ -487,30 +447,126 @@ std::optional<Pronunciation> nst_compound(
     return std::nullopt;
 }
 
+// The language's G2P for one word key, before fitting onto the model's phones.
+std::optional<Units> g2p_units(const LanguageModel & model, const std::string & key) {
+    if (model.g2p_kind == "nordic") {
+        return nst_pronunciation(model, key);
+    }
+    if (model.g2p_kind == "german") {
+        return german_units(model.german, key);
+    }
+    if (model.g2p_kind == "korean") {
+        return korean_units(encode(unicode::remove_all(unicode::remove_all(decode(key), U'*'), U'-')));
+    }
+    if (model.g2p_kind == "ukrainian") {
+        return ukrainian_units(encode(unicode::remove_all(decode(key), U'*')));
+    }
+    return std::nullopt;
+}
+
+// Pronouncer._fit: units the model does not have (or vocal-sound units) -> the nearest speech units it has.
+class UnitFitter {
+public:
+    explicit UnitFitter(const LanguageModel & model) : model_(model) {
+        for (const auto & [tag, unit] : model.sound_tags) {
+            sounds_.insert(unit);
+        }
+        for (const auto & phone : model.id_to_phone) {
+            if (!phone.empty() && phone != "SIL" && phone != "<eps>" && sounds_.count(phone) == 0) {
+                speech_.push_back(phone);
+            }
+        }
+        std::sort(speech_.begin(), speech_.end());
+    }
+
+    std::optional<Pronunciation> operator()(const std::optional<Units> & units) {
+        if (!units.has_value() || units->empty()) {
+            return std::nullopt;
+        }
+        Pronunciation out;
+        for (const auto & u : *units) {
+            if (!model_.has_phone(u) || sounds_.count(u) != 0) {
+                auto it = near_.find(u);
+                if (it == near_.end()) {
+                    it = near_.emplace(u, nearest_units(u, speech_)).first;
+                }
+                out.insert(out.end(), it->second.begin(), it->second.end());
+            } else {
+                out.push_back(u);
+            }
+        }
+        if (out.empty()) {
+            return std::nullopt;
+        }
+        return out;
+    }
+
+private:
+    const LanguageModel & model_;
+    std::set<std::string> sounds_;
+    std::vector<std::string> speech_;
+    std::map<std::string, std::vector<std::string>> near_;
+};
+
+// Pronouncer.__call__
 Tokenization tokenize_pronouncer(
     const LanguageModel & model,
     const std::string & text,
     const PronunciationOverrides & overrides,
     UnknownWords unknown_words) {
+    const bool strip = strips_stress(model.language);
+    std::vector<std::pair<std::string, std::string>> pairs;  // (original token, key)
+    for (const auto & raw : split(normalize_code_points(decode(text), strip))) {
+        if (auto key = pronouncer_key(raw, strip)) {
+            pairs.emplace_back(encode(raw), std::move(*key));
+        }
+    }
     std::vector<std::pair<std::string, std::string>> words;  // (key, original)
-    for (const auto & raw : split(normalize_code_points(decode(text)))) {
-        std::optional<std::string> key = raw.empty() || raw.front() != U'['
-            ? word_key(encode(raw))
-            : unit_token(raw);
-        if (key.has_value()) {
-            words.emplace_back(*key, encode(raw));
+    std::map<std::string, std::optional<Units>> fresh;
+    if (model.g2p_kind == "japanese") {
+        if (!model.mecab) {
+            throw std::runtime_error("nyra forced aligner Japanese has no MeCab dictionary");
+        }
+        std::vector<std::string> chunks;
+        for (const auto & [raw, key] : pairs) {
+            if (key.front() != '[') {
+                chunks.push_back(key);
+            }
+        }
+        size_t j = 0;
+        for (const auto & [raw, key] : pairs) {
+            if (key.front() == '[') {
+                words.emplace_back(key, raw);
+                continue;
+            }
+            const std::vector<std::string> following(chunks.begin() + static_cast<std::ptrdiff_t>(j + 1), chunks.end());
+            for (auto & [word, units] : japanese_chunk(*model.mecab, key, following)) {
+                const bool fragment = !word.empty() && word.back() == '*';
+                std::string original = word.substr(0, word.find_last_not_of('*') + 1);
+                if (const size_t underscore = original.rfind('_'); underscore != std::string::npos) {
+                    original.resize(underscore);
+                }
+                words.emplace_back(word, original + (fragment ? "*" : ""));
+                if (model.lexicon.count(word) == 0 && overrides.count(word) == 0) {
+                    fresh[word] = std::move(units);
+                }
+            }
+            ++j;
+        }
+    } else {
+        for (const auto & [raw, key] : pairs) {
+            words.emplace_back(key, raw);
+            if (key.front() != '[' && model.lexicon.count(key) == 0 && overrides.count(key) == 0 &&
+                fresh.count(key) == 0) {
+                fresh.emplace(key, g2p_units(model, key));
+            }
         }
     }
     std::unordered_map<std::string, PronunciationList> added;
-    std::unordered_set<std::string> seen;
-    for (const auto & [key, raw] : words) {
-        if (key.front() == '[' || overrides.count(key) != 0 || model.lexicon.count(key) != 0 || !seen.insert(key).second) {
-            continue;
-        }
-        if (model.g2p_kind == "nordic") {
-            if (auto pron = nst_pronunciation(model, key); pron.has_value() && all_known(model, *pron)) {
-                added.emplace(key, PronunciationList{*pron});
-            }
+    UnitFitter fit(model);
+    for (const auto & [key, units] : fresh) {
+        if (auto fitted = fit(units)) {
+            added.emplace(key, PronunciationList{std::move(*fitted)});
         }
     }
     Tokenization out;
@@ -546,41 +602,18 @@ Tokenization tokenize_pronouncer(
 
 }  // namespace
 
-std::string normalize_transcript(const std::string & text) {
-    return encode(normalize_code_points(decode(text)));
+std::string normalize_transcript(const std::string & text, bool strip_stress) {
+    return encode(normalize_code_points(decode(text), strip_stress));
 }
 
-std::optional<std::string> word_key(const std::string & raw_utf8) {
-    const CodePoints raw = decode(raw_utf8);
-    // r"^(.*\w)-+([^\w\[\]*]*)$": a cut-off ends in hyphens after its last word character.
-    size_t last_word = CodePoints::npos;
-    for (size_t i = 0; i < raw.size(); ++i) {
-        if (is_word(raw[i])) {
-            last_word = i;
-        }
-    }
-    bool cutoff = last_word != CodePoints::npos && last_word + 1 < raw.size() && raw[last_word + 1] == U'-' &&
-                  (raw.empty() || raw.front() != U'[');
-    if (cutoff) {
-        for (size_t i = last_word + 2; i < raw.size(); ++i) {
-            if (raw[i] == U'[' || raw[i] == U']' || raw[i] == U'*') {
-                cutoff = false;
-                break;
-            }
-        }
-    }
-    return unit_token(cutoff ? raw.substr(0, last_word + 1) + U"*" : raw);
+std::optional<std::string> word_key(const std::string & raw_utf8, bool strip_stress) {
+    return pronouncer_key(decode(raw_utf8), strip_stress);
 }
 
 std::optional<Pronunciation> nst_pronunciation(const LanguageModel & model, const std::string & word) {
-    CodePoints s;
-    for (const char32_t cp : decode(word)) {
-        if (cp != U'*') {
-            s.push_back(cp);
-        }
-    }
-    if (const auto it = model.nst_lexicon.find(encode(s)); it != model.nst_lexicon.end()) {
-        return it->second;
+    const CodePoints s = unicode::remove_all(decode(word), U'*');
+    if (const auto value = model.nst_lexicon.find(encode(s))) {
+        return split_units_view(*value);
     }
     std::vector<CodePoints> parts;
     size_t start = 0;
