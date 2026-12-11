@@ -124,10 +124,19 @@ audiocpp_cli --task asr --family crisperwhisper \
   --words-out words.json
 ```
 
-- After the last window, the committed words are aligned in one pass over the
-  whole input, so they run on the aligner's 10 ms grid across window
-  boundaries. Fillers, event tags and cut-offs of the verbatim transcript are
-  aligned like words.
+- After the last window, the committed words are aligned on the aligner's
+  10 ms grid, independent of the ASR windows. Input up to 1.5 x
+  `forced_aligner_segment_sec` (default 60, so 90 s) is aligned in one pass.
+  Longer input is split into runs of words of 0.5 to 1.5 x that length, each
+  ending at the widest pause between two words with attention timings. Each run
+  is aligned on its own slice of the input together with context words that
+  reach at least 10 s past the far side of the pauses around it; only the run's
+  own words keep their timings. Attention timings around a long pause can put a
+  word on the wrong side of it, and the aligner pulls the first word of a slice
+  towards its edge, so both stay inside the context. Aligner memory and time
+  stay bounded per run, and a run that fails keeps attention timings for its
+  own words only. `0` aligns the whole input in one pass. Fillers, event tags
+  and cut-offs of the verbatim transcript are aligned like words.
 - The word list stays one-to-one with the transcript. A word gets the span of
   its aligner words and their lowest confidence. Words outside the aligner's
   pronunciation data are timed as any sequence of speech phones (estimated,
@@ -138,10 +147,12 @@ audiocpp_cli --task asr --family crisperwhisper \
   re-time Japanese). On a FLEURS clip the Turbo words, which are subword
   pieces, land on the same edges as the aligner alone on the reference text.
 - The languages are those of the aligner package (`languages.json`; up to 16
-  in the multilingual model). Other languages, and an alignment that fails,
-  keep attention timings with a warning in the log.
+  in the multilingual model). Other languages keep attention timings with a
+  warning in the log, as do the words of a run whose alignment fails.
 - The result carries a `crisperwhisper.word_timing.v1` custom output:
-  `timing_method` (what was used), `language` and per word `word`, `start`,
+  `timing_method` (`forced_aligner` when at least one run was aligned),
+  `language`, `alignment_segments` and `failed_alignment_segments`, and per
+  word `word`, `start`,
   `end` and `timing_source` (`forced_aligner` or `attention`); aligned words
   add `confidence`, `estimated`, `kind` and `phones`. Word timestamps carry the
   same confidence.
@@ -216,6 +227,7 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `transcription_mode` | `verbatim` | `verbatim`, `intended`, or `verbatimize` with a clean transcript supplied through `--text`. |
 | `return_timestamps` | `false` | Return word timestamps. |
 | `timing_method` | `attention` | `attention` (decoder cross-attention) or `forced_aligner` (needs `crisperwhisper.forced_aligner_path`, implies `return_timestamps`); see [Forced-aligner word timing](#forced-aligner-word-timing). |
+| `forced_aligner_segment_sec` | `60` | `forced_aligner`: target length of the runs aligned one at a time; input up to 1.5 x this is aligned in one pass, `0` always does. `0` or at least `5`. |
 | `max_tokens` | `256` | Maximum generated tokens per window, up to 439 and limited by remaining decoder context. |
 | `audio_chunk_mode` | `auto` | `auto` starts each window at the last kept word of the previous one; `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
 | `audio_chunk_duration_sec` | `30` | Encoder window length, at most 30 seconds. |
