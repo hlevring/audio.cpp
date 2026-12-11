@@ -156,8 +156,16 @@
           "attention",
           "forced_aligner"
         ],
-        "description": "How word timestamps are timed. attention uses the decoder's cross-attention. forced_aligner (implies return_timestamps) re-times the committed words with the nyra forced aligner loaded by forced_aligner_path over the whole input, and adds the crisperwhisper.word_timing.v1 output with per-word timing_source, confidence, kind and phones; languages the aligner package lacks, and failed alignments, keep attention timings. Offline results only; streaming events keep attention timings.",
+        "description": "How word timestamps are timed. attention uses the decoder's cross-attention. forced_aligner (implies return_timestamps) re-times the committed words with the nyra forced aligner loaded by forced_aligner_path in segments of about forced_aligner_segment_sec, and adds the crisperwhisper.word_timing.v1 output with per-word timing_source, confidence, kind and phones; languages the aligner package lacks keep attention timings, and a segment that fails keeps them for its own words. Offline results only; streaming events keep attention timings.",
         "default": "attention"
+      },
+      {
+        "name": "forced_aligner_segment_sec",
+        "required": false,
+        "type": "float",
+        "description": "timing_method=forced_aligner: target length of the runs of words the aligner times one at a time, each on its own slice of the input cut in the middle of a pause. Input up to 1.5 times this long is aligned in one pass; 0 aligns the whole input in one pass. 0 or at least 5.",
+        "min": 0,
+        "default": 60
       },
       {
         "name": "audio_chunk_mode",
