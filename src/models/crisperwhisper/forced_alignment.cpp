@@ -1,4 +1,5 @@
 #include "engine/models/crisperwhisper/model.h"
+#include "engine/community_models/nyra_forced_aligner/text.h"
 
 #include <algorithm>
 #include <map>
@@ -7,6 +8,8 @@
 
 namespace engine::models::crisperwhisper {
 namespace {
+
+namespace nfa = engine::community_models::nyra_forced_aligner;
 
 // Length of the UTF-8 whitespace sequence at `i` (the aligner's split: ASCII controls, NEL, Unicode Zs/Zl/Zp), or 0.
 size_t whitespace_length(const std::string & text, size_t i) {
@@ -111,8 +114,14 @@ std::vector<CrisperWhisperTimedWord> retime_words(const std::vector<CrisperWhisp
         }
     }
     // The aligner drops a piece only for its spelling, so a dropped piece never equals an aligned one and an
-    // in-order match maps every aligned piece back to its word. Japanese pieces come back as their MeCab words
-    // (a cut-off one ending in '*'), found in order inside the pieces.
+    // in-order match maps every aligned piece back to its word. Japanese pieces come back as MeCab words of the
+    // piece's normalised key (lower case, edge punctuation dropped, a cut-off ending in '*'), found in order inside
+    // the pieces' keys.
+    if (words_inside_pieces) {
+        for (auto & piece : pieces) {
+            piece = nfa::word_key(piece).value_or(piece);
+        }
+    }
     std::map<size_t, std::vector<const CrisperWhisperAlignedPiece *>> parts;
     size_t p = 0;
     size_t offset = 0;  // bytes of pieces[p] already matched (words_inside_pieces)
@@ -122,7 +131,7 @@ std::vector<CrisperWhisperTimedWord> retime_words(const std::vector<CrisperWhisp
                 ++p;
             }
         } else {
-            std::string inner = piece.text;
+            std::string inner = nfa::word_key(piece.text).value_or(piece.text);
             if (!inner.empty() && inner.back() == '*') {
                 inner.pop_back();
             }

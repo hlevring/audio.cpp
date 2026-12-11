@@ -107,6 +107,22 @@ void test_japanese_words_inside_pieces() {
     require(threw, "without words_inside_pieces MeCab words must equal whole pieces");
 }
 
+void test_japanese_latin_words_come_back_lower_case() {
+    const std::vector<cw::CrisperWhisperWord> words = {
+        {"C", 0.0, 0.2}, {"amb", 0.2, 0.4}, {"it", 0.4, 0.6}, {"は", 0.6, 0.8}, {"[sniff]", 0.8, 1.0}};
+    const std::vector<cw::CrisperWhisperAlignedPiece> aligned = {
+        piece("c", 0.05, 0.15, 0.9F),
+        piece("amb", 0.2, 0.35, 0.8F),
+        piece("it", 0.4, 0.55, 0.7F),
+        piece("は", 0.6, 0.75, 0.9F),
+        piece("[sniff]", 0.8, 0.95, 0.5F, "sound"),
+    };
+    const auto timed = cw::retime_words(words, aligned, true);
+    require(timed[0].forced && timed[4].forced, "Latin letters and tags are matched through their keys");
+    require_span(timed[0], 0.05, 0.15, "upper-case transcript letter");
+    require_span(timed[4], 0.8, 0.95, "event tag");
+}
+
 void test_mismatch_throws() {
     const std::vector<cw::CrisperWhisperWord> words = {{"one", 0.0, 0.5}, {"two", 0.5, 1.0}};
     bool threw = false;
@@ -237,6 +253,7 @@ int main() {
         test_retime();
         test_unicode_whitespace();
         test_japanese_words_inside_pieces();
+        test_japanese_latin_words_come_back_lower_case();
         test_mismatch_throws();
         test_no_aligner_output();
         test_short_input_is_one_segment();
