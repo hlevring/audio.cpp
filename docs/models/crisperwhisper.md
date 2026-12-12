@@ -244,6 +244,7 @@ which have no kernel for it, keep exact erf.
 | `crisperwhisper.weight_type` | `native` | Matmul weight storage override. |
 | `crisperwhisper.attention` | `auto` | Encoder self-attention: `flash` runs it through `ggml_flash_attn_ext`, so the `[heads, 1500, 1500]` score matrix is never stored; `eager` keeps explicit matmul + softmax; `auto` takes `flash` where the backend supports it (not on Volta/Turing CUDA, see the shared attention policy). Rounding differs between the two, so a word can occasionally change. |
 | `crisperwhisper.forced_aligner_path` | None | nyra forced aligner package (GGUF or staged directory) for `timing_method=forced_aligner`. |
+| `crisperwhisper.mem_saver` | `false` | Load CrisperWhisper per request and release it before forced alignment, and release the aligner after it, so the peak is the larger model rather than both. Later requests reload the weights. |
 
 ## Conversion
 
