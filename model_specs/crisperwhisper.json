@@ -265,6 +265,13 @@
         "required": false,
         "type": "path",
         "description": "nyra forced aligner package (GGUF or staged directory) used by timing_method=forced_aligner. It runs on the session backend; nyra_forced_aligner.* session options are passed to it."
+      },
+      {
+        "name": "mem_saver",
+        "required": false,
+        "type": "bool",
+        "description": "Load CrisperWhisper per request and release it before forced alignment, and release the forced aligner after it, so the peak is the larger model rather than both. Later requests reload the weights.",
+        "default": false
       }
     ],
     "load": []

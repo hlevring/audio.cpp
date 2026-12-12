@@ -50,26 +50,28 @@ public:
         if (task_ == runtime::VoiceTaskKind::Alignment && mode_ != runtime::RunMode::Offline) {
             throw std::runtime_error("CrisperWhisper alignment requires offline mode");
         }
-        const auto type = assets::parse_tensor_storage_type(
+        weight_type_ = assets::parse_tensor_storage_type(
             runtime::find_option(options.options, {"crisperwhisper.weight_type"}).value_or("native"));
-        const auto attention = core::parse_attention_preference(
+        attention_ = core::parse_attention_preference(
             runtime::find_option(options.options, {"crisperwhisper.attention"}).value_or("auto"),
             "crisperwhisper.attention");
-        weights_ = load_weights(*assets_, execution_context(), type);
-        runtime_ = std::make_unique<CrisperWhisperEncoderDecoderRuntime>(*assets_, *weights_, execution_context(),
-            attention);
+        mem_saver_ = runtime::parse_bool_option(
+            runtime::find_option(options.options, {"crisperwhisper.mem_saver"}).value_or("false"),
+            "crisperwhisper.mem_saver");
+        if (!mem_saver_) {
+            load_asr();
+        }
         if (const auto aligner_path = runtime::find_option(options.options, {"crisperwhisper.forced_aligner_path"})) {
-            runtime::SessionOptions aligner_options;
-            aligner_options.backend = options.backend;
+            aligner_options_.backend = options.backend;
             for (const auto & [key, value] : options.options) {
                 if (key.rfind("nyra_forced_aligner.", 0) == 0) {
-                    aligner_options.options.emplace(key, value);
+                    aligner_options_.options.emplace(key, value);
                 }
             }
             aligner_assets_ = nfa::load_nyra_forced_aligner_assets(*aligner_path);
-            aligner_ = std::make_unique<nfa::NyraForcedAlignerSession>(
-                runtime::TaskSpec{runtime::VoiceTaskKind::Alignment, runtime::RunMode::Offline},
-                aligner_options, aligner_assets_, runtime::require_model_contract("nyra_forced_aligner"));
+            if (!mem_saver_) {
+                load_aligner();
+            }
         }
     }
     std::string family() const override { return "crisperwhisper"; }
@@ -120,6 +122,7 @@ public:
         if (!started_ || next_chunk_ != chunks_.size()) {
             throw std::runtime_error("CrisperWhisper finalize requires all continuation windows to finish");
         }
+        release_asr();
         if (task_ == runtime::VoiceTaskKind::Alignment) {
             std::vector<CrisperWhisperWord> hypothesis;
             for (const auto & word : result_.word_timestamps) {
@@ -182,7 +185,7 @@ private:
         return_timestamps_ = runtime::parse_bool_option(
             runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
         forced_timing_ = runtime::find_option(request.options, {"timing_method"}).value_or("attention") == "forced_aligner";
-        if (forced_timing_ && aligner_ == nullptr) {
+        if (forced_timing_ && aligner_assets_ == nullptr) {
             throw std::runtime_error("CrisperWhisper timing_method=forced_aligner requires --session-option "
                 "crisperwhisper.forced_aligner_path=<nyra forced aligner package>");
         }
@@ -239,10 +242,36 @@ private:
         }
         single_window_ = !seek_ && chunks_.size() == 1;
         result_.text_output = runtime::Transcript{"", language_};
+        load_asr();
         started_ = true;
         trace(debug::LogLevel::Info, "crisperwhisper", "language=" + language_ + " mode=" + transcription_mode_ +
             " windows=" + (seek_ ? std::string("seek") : std::to_string(chunks_.size())) +
             " max_tokens=" + std::to_string(max_tokens_));
+    }
+    void load_asr() {
+        if (runtime_ != nullptr) {
+            return;
+        }
+        const auto load_start = std::chrono::steady_clock::now();
+        weights_ = load_weights(*assets_, execution_context(), weight_type_);
+        runtime_ = std::make_unique<CrisperWhisperEncoderDecoderRuntime>(*assets_, *weights_, execution_context(),
+            attention_);
+        debug::timing_log_scalar("crisperwhisper.load_ms", debug::elapsed_ms(load_start));
+    }
+    // mem_saver: CrisperWhisper's weights and graphs go before the forced aligner loads, so the peak is the larger
+    // of the two models rather than their sum. The next request loads them again.
+    void release_asr() {
+        if (mem_saver_) {
+            runtime_.reset();
+            weights_.reset();
+        }
+    }
+    void load_aligner() {
+        if (aligner_ == nullptr) {
+            aligner_ = std::make_unique<nfa::NyraForcedAlignerSession>(
+                runtime::TaskSpec{runtime::VoiceTaskKind::Alignment, runtime::RunMode::Offline},
+                aligner_options_, aligner_assets_, runtime::require_model_contract("nyra_forced_aligner"));
+        }
     }
     void decode_chunk() {
         const auto span = chunks_.at(next_chunk_);
@@ -378,6 +407,7 @@ private:
             trace(debug::LogLevel::Warning, "crisperwhisper", "the forced aligner package has no language " +
                 language + "; keeping attention word timings");
         } else {
+            load_aligner();
             std::vector<std::optional<std::vector<CrisperWhisperTimedWord>>> aligned(segments.size());
             for (size_t i = 0; i < segments.size(); ++i) {
                 const auto & segment = segments[i];
@@ -402,6 +432,9 @@ private:
                         " (" + error.what() + "); keeping attention timings for its " +
                         std::to_string(segment.count) + " words");
                 }
+            }
+            if (mem_saver_) {
+                aligner_.reset();
             }
             if (aligned_segments > 0) {
                 timed = merge_aligned_segments(words, segments, aligned);
@@ -466,7 +499,11 @@ private:
     std::unique_ptr<CrisperWhisperWeights> weights_;
     std::unique_ptr<CrisperWhisperEncoderDecoderRuntime> runtime_;
     std::shared_ptr<const nfa::NyraForcedAlignerAssets> aligner_assets_;
+    runtime::SessionOptions aligner_options_;
     std::unique_ptr<nfa::NyraForcedAlignerSession> aligner_;
+    assets::TensorStorageType weight_type_ = assets::TensorStorageType::Native;
+    core::AttentionPreference attention_ = core::AttentionPreference::Auto;
+    bool mem_saver_ = false;
     runtime::RunMode mode_;
     runtime::VoiceTaskKind task_;
     std::string language_, transcription_mode_, transcript_;
