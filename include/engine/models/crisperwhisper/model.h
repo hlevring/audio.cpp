@@ -97,6 +97,34 @@ struct CrisperWhisperTimedWord {
 std::vector<CrisperWhisperTimedWord> retime_words(const std::vector<CrisperWhisperWord> & words,
     const std::vector<CrisperWhisperAlignedPiece> & aligned, bool words_inside_pieces = false);
 
+// A run of committed words the forced aligner times on its own slice of the input, so a long input is aligned in
+// bounded pieces and a failure costs only its own run. The slice also holds context words on both sides, whose
+// timings are dropped: attention timings around a long pause can put a word on the wrong side of it, and the
+// aligner pulls the first word of a slice towards its edge.
+struct CrisperWhisperAlignmentSegment {
+    size_t first = 0, count = 0;                  // the words this segment times
+    size_t context_first = 0, context_count = 0;  // the words aligned on the slice: these plus their context
+    double start = 0.0, end = 0.0;                // the slice, input seconds
+};
+
+// Context reaches at least this far past the far side of the pause between two runs.
+constexpr double kAlignmentContextSec = 10.0;
+
+// An input of at most 1.5 x target_sec (or target_sec <= 0) is one segment. Otherwise each run ends at the widest
+// pause whose middle lies 0.5 to 1.5 x target_sec after the previous cut, or at the first pause past that when
+// there is none. A slice edge lies in the middle of the widest pause between kAlignmentContextSec and twice that
+// past the run's cut pause, or the nearest pause beyond, or the input edge. Only a pause between two words with
+// attention timings is used.
+std::vector<CrisperWhisperAlignmentSegment> plan_alignment_segments(
+    const std::vector<CrisperWhisperWord> & words, double duration, double target_sec);
+
+// Every word timed by the segment that owns it: aligned[i] holds retime_words of segment i's context words, or no
+// value when its alignment failed, which keeps attention timings for its words. Aligned words are kept in order
+// across segments, and words without aligner output are clamped between their aligned neighbours.
+std::vector<CrisperWhisperTimedWord> merge_aligned_segments(const std::vector<CrisperWhisperWord> & words,
+    const std::vector<CrisperWhisperAlignmentSegment> & segments,
+    const std::vector<std::optional<std::vector<CrisperWhisperTimedWord>>> & aligned);
+
 // Long-form seek planning (audio_chunk_mode=auto). Positions are 16 kHz samples of the input; word times are seconds
 // from the window start. Kept apart from the session so it can be checked on synthetic windows.
 struct CrisperWhisperSeekWindow {
