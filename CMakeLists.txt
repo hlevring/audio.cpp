@@ -2591,6 +2591,7 @@ audiocpp_add_model(crisperwhisper
         src/models/crisperwhisper/assets.cpp
         src/models/crisperwhisper/alignment.cpp
         src/models/crisperwhisper/forced_alignment.cpp
+        src/models/crisperwhisper/fusealign_timing.cpp
         src/models/crisperwhisper/transcript_alignment.cpp
         src/models/crisperwhisper/whisper_runtime.cpp
         src/models/crisperwhisper/seek.cpp
@@ -2601,6 +2602,9 @@ audiocpp_add_model(crisperwhisper
         engine::models::crisperwhisper::make_crisperwhisper_loader
     DEPENDS
         nyra_forced_aligner
+        fusealign
+    OBJECT_LIBRARIES
+        utf8proc_vendor
 )
 
 audiocpp_add_model(owsm
@@ -2847,6 +2851,18 @@ audiocpp_add_model(mms_forced_aligner
         engine/community_models/mms_forced_aligner/session.h
     LOADERS
         engine::community_models::mms_forced_aligner::make_mms_forced_aligner_loader
+)
+
+audiocpp_add_model(fusealign
+    SOURCES
+        src/community_models/fusealign/assets.cpp
+        src/community_models/fusealign/network.cpp
+        src/community_models/fusealign/session.cpp
+        src/community_models/fusealign/words.cpp
+    INCLUDES
+        engine/community_models/fusealign/session.h
+    LOADERS
+        engine::community_models::fusealign::make_fusealign_loader
 )
 
 audiocpp_add_model(nyra_forced_aligner

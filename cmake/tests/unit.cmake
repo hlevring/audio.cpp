@@ -131,6 +131,8 @@ if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     if (MSVC)
         target_compile_options(crisperwhisper_forced_alignment_test PRIVATE /utf-8)
     endif()
+    # timing_method=fusealign: aligner tokens, run planning and the finishing pass
+    add_engine_test(crisperwhisper_fusealign_timing_test tests/crisperwhisper/fusealign_timing_test.cpp)
 endif()
 
 # ctc_host_decoder
@@ -446,6 +448,11 @@ if (ENGINE_ENABLE_NEON)
     target_link_libraries(neon_vocoder_test PRIVATE engine_neon)
     add_test(NAME neon_vocoder_test COMMAND neon_vocoder_test)
     set_tests_properties(neon_vocoder_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# Word splitting, strict UTF-8, wordy tokens and unplaced-word filling (FuseAlign)
+if (fusealign IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(fusealign_words_test tests/fusealign/words_test.cpp)
 endif()
 
 # Word keys, pronunciations, Viterbi decoding and boundary correction on a synthetic model (nyra forced aligner)

@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "family": "fusealign",
+  "display_name": "FuseAlign multilingual",
+  "description": "Zyphra's FuseAlign word-level forced aligner (a reproduction of Descript's FuseAlign) with the Dia byte-level text encoder. Audio patches and transcript bytes share one transformer; per word it predicts start and end on a 1 ms grid plus a presence probability. Trained on 73 languages and language-independent: the transcript is read as UTF-8 bytes, so no language code, lexicon or romanization is needed. One request aligns one clip of at most 30 s with at most 1022 transcript bytes; split longer audio into matching audio and transcript segments.",
+  "category": "speech_analysis",
+  "status": "community",
+  "tasks": [
+    "align"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "multilingual"
+  ],
+  "capabilities": {
+    "align": [
+      "word_timestamps"
+    ]
+  },
+  "dependencies": [],
+  "options": {
+    "request": [
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Accepted for compatibility and ignored; FuseAlign reads the transcript's UTF-8 bytes and needs no language.",
+        "required": false
+      },
+      {
+        "name": "presence_threshold",
+        "type": "float",
+        "description": "Words whose presence probability is below this are not placed by the model; they share the gap between their placed neighbours in equal parts. Default: the checkpoint's fusealign.presence_threshold (0.1).",
+        "required": false,
+        "min": 0.0,
+        "max": 1.0
+      },
+      {
+        "name": "return_timestamps",
+        "type": "bool",
+        "description": "Compatibility option; word timestamps are always returned, including when false.",
+        "required": false,
+        "default": true
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Storage type of the transformer matrices; native keeps the checkpoint's types (Q8_0 or F32). Heads, norms and biases always run in F32.",
+        "preset": "weight_type_conv",
+        "required": false,
+        "default": "native"
+      }
+    ],
+    "load": []
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "ui": {
+    "recommended_package": "fusealign_multilingual_q8_0",
+    "tags": [
+      "Align",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/fusealign.md",
+      "docs/speech_analysis.md"
+    ]
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "Zyphra/fusealign",
+      "revision": "a4d58de4f0c6aff1e00f36e27bc58c901a39c359",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "fusealign_multilingual_q8_0",
+      "display_name": "FuseAlign multilingual Q8_0 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "FuseAlign-GGUF",
+      "files": [
+        "fusealign-multilingual-ns4-step60000-q8_0.gguf"
+      ]
+    },
+    {
+      "id": "fusealign_multilingual_f32",
+      "display_name": "FuseAlign multilingual F32 GGUF",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "FuseAlign-GGUF",
+      "files": [
+        "fusealign-multilingual-ns4-step60000-f32.gguf"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {},
+      "tensors": {
+        "weights": "weights:"
+      }
+    }
+  ]
+}

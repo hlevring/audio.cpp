@@ -137,6 +137,20 @@
           "equals": "forced_aligner"
         }
       ]
+    },
+    {
+      "kind": "model",
+      "family": "fusealign",
+      "scope": "session",
+      "option": "fusealign_path",
+      "required": false,
+      "required_when": [
+        {
+          "scope": "request",
+          "option_key": "timing_method",
+          "equals": "fusealign"
+        }
+      ]
     }
   ],
   "options": {
@@ -154,9 +168,10 @@
         "type": "enum",
         "values": [
           "attention",
-          "forced_aligner"
+          "forced_aligner",
+          "fusealign"
         ],
-        "description": "How word timestamps are timed. attention uses the decoder's cross-attention. forced_aligner (implies return_timestamps) re-times the committed words with the nyra forced aligner loaded by forced_aligner_path in segments of about forced_aligner_segment_sec, and adds the crisperwhisper.word_timing.v1 output with per-word timing_source, confidence, kind and phones; languages the aligner package lacks keep attention timings, and a segment that fails keeps them for its own words. Offline results only; streaming events keep attention timings.",
+        "description": "How word timestamps are timed. attention uses the decoder's cross-attention. forced_aligner (implies return_timestamps) re-times the committed words with the nyra forced aligner loaded by forced_aligner_path in segments of about forced_aligner_segment_sec, and adds the crisperwhisper.word_timing.v1 output with per-word timing_source, confidence, kind and phones; languages the aligner package lacks keep attention timings, and a segment that fails keeps them for its own words. fusealign (implies return_timestamps) re-times them with the FuseAlign model loaded by fusealign_path, in non-overlapping runs of at most 25 s and 1000 transcript bytes cut at the widest pause, and adds the same output with timing_source fusealign and the presence probability as confidence; it needs no language, and a run that fails keeps attention timings for its words. Offline results only; streaming events keep attention timings.",
         "default": "attention"
       },
       {
@@ -267,10 +282,16 @@
         "description": "nyra forced aligner package (GGUF or staged directory) used by timing_method=forced_aligner. It runs on the session backend; nyra_forced_aligner.* session options are passed to it."
       },
       {
+        "name": "fusealign_path",
+        "required": false,
+        "type": "path",
+        "description": "FuseAlign GGUF (community family fusealign) used by timing_method=fusealign. It runs on the session backend; fusealign.weight_type is passed to it."
+      },
+      {
         "name": "mem_saver",
         "required": false,
         "type": "bool",
-        "description": "Load CrisperWhisper per request and release it before forced alignment, and release the forced aligner after it, so the peak is the larger model rather than both. Later requests reload the weights.",
+        "description": "Load CrisperWhisper per request and release it before forced alignment, and release the forced aligner or FuseAlign after it, so the peak is the larger model rather than both. Later requests reload the weights.",
         "default": false
       }
     ],
