@@ -125,6 +125,23 @@ std::vector<CrisperWhisperTimedWord> merge_aligned_segments(const std::vector<Cr
     const std::vector<CrisperWhisperAlignmentSegment> & segments,
     const std::vector<std::optional<std::vector<CrisperWhisperTimedWord>>> & aligned);
 
+// timing_method=fusealign: the committed words re-timed by FuseAlign (community family fusealign), which aligns
+// clips of at most 30 s and 1022 transcript bytes from audio and text alone.
+//
+// The token FuseAlign reads for a word: [UH]/[UM] become "uh"/"um"; other [..] sound tags, and words that are only
+// punctuation or symbols, get none and keep their attention timing; any other word loses its leading and trailing
+// punctuation and symbols (Unicode P* and S*), which FuseAlign otherwise stretches across a neighbouring pause.
+std::optional<std::string> fusealign_token(const std::string & word);
+// Non-overlapping runs of words, each aligned on its own slice of the input. Only words with a token count: a run
+// spans at most max_sec of their attention time (a single longer word stays one run) and max_bytes of their tokens
+// joined by spaces; each cut is the widest gap between two tokens in the second half of the run. Words without a
+// token go with the run before them. The slice reaches min(1 s, half the gap) into the gaps around the run's tokens.
+// Words without attention timing take the end of the previous timed token.
+std::vector<CrisperWhisperAlignmentSegment> plan_fusealign_segments(const std::vector<CrisperWhisperWord> & words,
+    const std::vector<std::optional<std::string>> & tokens, double duration, double max_sec, size_t max_bytes);
+// After merge_aligned_segments: a sound tag ([..]) left with attention timing gets at least 150 ms where its
+// neighbours leave room, then every word starts no earlier than the previous one ends.
+void finish_fusealign_timing(std::vector<CrisperWhisperTimedWord> & words, double duration);
 // Long-form seek planning (audio_chunk_mode=auto). Positions are 16 kHz samples of the input; word times are seconds
 // from the window start. Kept apart from the session so it can be checked on synthetic windows.
 struct CrisperWhisperSeekWindow {

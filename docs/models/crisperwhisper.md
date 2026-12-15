@@ -166,6 +166,53 @@ Intel Arc 140T (Vulkan), Turbo Q8_0 transcribes a 136 s English recording in
 14.6 s; the Q8_0 aligner adds 9.0 s. Its word edges are identical to running
 the aligner on the same transcript (374 of 374 words).
 
+## FuseAlign word timing
+
+`timing_method=fusealign` re-times the words with [FuseAlign](fusealign.md)
+(Apache-2.0), which needs no language, lexicon or pronunciation data: it reads
+the transcript as UTF-8 bytes. Load its GGUF with the session:
+
+```bash
+audiocpp_cli --task asr --family crisperwhisper \
+  --model models/CrisperWhisper2.0-Turbo-GGUF/crisperwhisper-2-turbo-q8_0.gguf \
+  --session-option crisperwhisper.fusealign_path=models/FuseAlign-GGUF/fusealign-multilingual-ns4-step60000-q8_0.gguf \
+  --backend vulkan --audio speech.wav \
+  --request-option language=da --request-option timing_method=fusealign \
+  --words-out words.json
+```
+
+- After the last window, the committed words are split into non-overlapping
+  runs of at most 25 s of attention time and 1000 transcript bytes (FuseAlign
+  aligns at most 30 s and 1022 bytes at once). Each cut is the widest pause
+  between two words in the second half of the run, and each run is aligned on
+  its own slice of the input, reaching min(1 s, half the pause) into the pauses
+  around it.
+- FuseAlign reads one token per word: `[UH]`/`[UM]` as `uh`/`um`, other words
+  without their leading and trailing punctuation and symbols (it stretches
+  `klip.` across a following pause otherwise). Other `[..]` sound tags and
+  punctuation-only words are not aligned.
+- A word FuseAlign places (presence at least 0.1) gets its span on the 1 ms grid
+  and its presence as confidence. Other words keep their attention timing,
+  clamped between their aligned neighbours; a sound tag left that way gets at
+  least 150 ms where its neighbours leave room. Every word starts no earlier
+  than the previous one ends.
+- The result carries the same `crisperwhisper.word_timing.v1` output with
+  `timing_method` `fusealign` (when at least one run was aligned) and per-word
+  `timing_source` `fusealign` or `attention`; aligned words add `confidence`. A
+  run that fails keeps attention timings for its own words, with a warning in
+  the log.
+- It works for `--task align` too. `crisperwhisper.mem_saver` releases
+  CrisperWhisper before FuseAlign loads and FuseAlign after it;
+  `fusealign.weight_type` is passed to FuseAlign.
+
+FuseAlign runs on the session backend. On an Intel Arc 140T (Vulkan), Turbo
+Q8_0 with the Q8_0 FuseAlign GGUF took 277 s for eight test recordings
+(2,081 s of Danish, English, French and Japanese), of which alignment took
+46 s; peak process memory was 2.4 to 3.0 GB, or 1.7 GB instead of 2.6 GB for a 109 s recording
+with `mem_saver`. The words match aligning the same transcript and runs with
+`fusealign` directly: same timing source for every word and 94.9 % of word
+edges within 1 ms (two borderline words differ by more than 20 ms).
+
 ## Server
 
 Register separate model IDs for transcription and alignment in the server config:
@@ -226,7 +273,7 @@ live microphone chunks. See [usage](../usage.md) for server options.
 | `language` | `en` | Whisper language code, such as `de`, `fr`, `es`, or `ja`. |
 | `transcription_mode` | `verbatim` | `verbatim`, `intended`, or `verbatimize` with a clean transcript supplied through `--text`. |
 | `return_timestamps` | `false` | Return word timestamps. |
-| `timing_method` | `attention` | `attention` (decoder cross-attention) or `forced_aligner` (needs `crisperwhisper.forced_aligner_path`, implies `return_timestamps`); see [Forced-aligner word timing](#forced-aligner-word-timing). |
+| `timing_method` | `attention` | `attention` (decoder cross-attention), `forced_aligner` (needs `crisperwhisper.forced_aligner_path`) or `fusealign` (needs `crisperwhisper.fusealign_path`); the aligners imply `return_timestamps`. See [Forced-aligner word timing](#forced-aligner-word-timing) and [FuseAlign word timing](#fusealign-word-timing). |
 | `forced_aligner_segment_sec` | `60` | `forced_aligner`: target length of the runs aligned one at a time; input up to 1.5 x this is aligned in one pass, `0` always does. `0` or at least `5`. |
 | `max_tokens` | `256` | Maximum generated tokens per window, up to 439 and limited by remaining decoder context. |
 | `audio_chunk_mode` | `auto` | `auto` starts each window at the last kept word of the previous one; `fixed` steps by duration minus overlap; `none` requires at most 30 seconds. |
@@ -244,7 +291,8 @@ which have no kernel for it, keep exact erf.
 | `crisperwhisper.weight_type` | `native` | Matmul weight storage override. |
 | `crisperwhisper.attention` | `auto` | Encoder self-attention: `flash` runs it through `ggml_flash_attn_ext`, so the `[heads, 1500, 1500]` score matrix is never stored; `eager` keeps explicit matmul + softmax; `auto` takes `flash` where the backend supports it (not on Volta/Turing CUDA, see the shared attention policy). Rounding differs between the two, so a word can occasionally change. |
 | `crisperwhisper.forced_aligner_path` | None | nyra forced aligner package (GGUF or staged directory) for `timing_method=forced_aligner`. |
-| `crisperwhisper.mem_saver` | `false` | Load CrisperWhisper per request and release it before forced alignment, and release the aligner after it, so the peak is the larger model rather than both. Later requests reload the weights. |
+| `crisperwhisper.fusealign_path` | None | FuseAlign GGUF for `timing_method=fusealign`. |
+| `crisperwhisper.mem_saver` | `false` | Load CrisperWhisper per request and release it before forced alignment, and release the aligner (nyra or FuseAlign) after it, so the peak is the larger model rather than both. Later requests reload the weights. |
 
 ## Conversion
 

@@ -1,4 +1,5 @@
 #include "engine/models/crisperwhisper/model.h"
+#include "engine/community_models/fusealign/model.h"
 #include "engine/community_models/nyra_forced_aligner/session.h"
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/chunking.h"
@@ -21,8 +22,13 @@ namespace engine::models::crisperwhisper {
 namespace {
 
 namespace nfa = engine::community_models::nyra_forced_aligner;
+namespace fa = engine::community_models::fusealign;
 
 constexpr const char * kWordTimingSchema = "crisperwhisper.word_timing.v1";
+// timing_method=fusealign runs: at most this much attention time and these transcript bytes, below FuseAlign's
+// 30 s / 1022-byte single-forward limits (plan_fusealign_segments).
+constexpr double kFuseAlignSegmentSec = 25.0;
+constexpr size_t kFuseAlignSegmentBytes = 1000;
 
 std::string aligned_kind(const std::string & type) {
     if (type == "w") return "word";
@@ -71,6 +77,15 @@ public:
             aligner_assets_ = nfa::load_nyra_forced_aligner_assets(*aligner_path);
             if (!mem_saver_) {
                 load_aligner();
+            }
+        }
+        if (const auto fusealign_path = runtime::find_option(options.options, {"crisperwhisper.fusealign_path"})) {
+            fusealign_weight_type_ = runtime::parse_tensor_storage_option(options.options, "fusealign.weight_type",
+                assets::TensorStorageType::Native,
+                {assets::TensorStorageType::Native, assets::TensorStorageType::F32, assets::TensorStorageType::F16});
+            fusealign_assets_ = fa::load_fusealign_assets(*fusealign_path);
+            if (!mem_saver_) {
+                load_fusealign();
             }
         }
     }
@@ -144,9 +159,13 @@ public:
             }
             if (forced_timing_) {
                 apply_forced_alignment(aligned);
+            } else if (fusealign_timing_) {
+                apply_fusealign_alignment(aligned);
             }
         } else if (forced_timing_) {
             apply_forced_alignment(committed_);
+        } else if (fusealign_timing_) {
+            apply_fusealign_alignment(committed_);
         }
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start_time_));
         auto result = std::move(result_);
@@ -184,17 +203,24 @@ private:
         max_tokens_ = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(256);
         return_timestamps_ = runtime::parse_bool_option(
             runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
-        forced_timing_ = runtime::find_option(request.options, {"timing_method"}).value_or("attention") == "forced_aligner";
+        const auto timing_method = runtime::find_option(request.options, {"timing_method"}).value_or("attention");
+        forced_timing_ = timing_method == "forced_aligner";
+        fusealign_timing_ = timing_method == "fusealign";
         if (forced_timing_ && aligner_assets_ == nullptr) {
             throw std::runtime_error("CrisperWhisper timing_method=forced_aligner requires --session-option "
                 "crisperwhisper.forced_aligner_path=<nyra forced aligner package>");
+        }
+        if (fusealign_timing_ && fusealign_assets_ == nullptr) {
+            throw std::runtime_error("CrisperWhisper timing_method=fusealign requires --session-option "
+                "crisperwhisper.fusealign_path=<FuseAlign GGUF>");
         }
         aligner_segment_sec_ = runtime::parse_float_option(request.options, {"forced_aligner_segment_sec"}).value_or(60.0f);
         if (!std::isfinite(aligner_segment_sec_) || aligner_segment_sec_ < 0 ||
             (aligner_segment_sec_ > 0 && aligner_segment_sec_ < 5)) {
             throw std::runtime_error("CrisperWhisper forced_aligner_segment_sec must be 0 (whole input) or at least 5");
         }
-        return_timestamps_ = return_timestamps_ || forced_timing_ || task_ == runtime::VoiceTaskKind::Alignment;
+        return_timestamps_ = return_timestamps_ || forced_timing_ || fusealign_timing_ ||
+            task_ == runtime::VoiceTaskKind::Alignment;
         const auto & audio = *request.audio_input;
         sample_rate_ = audio.sample_rate;
         audio_ = audio::convert_interleaved_audio_to_mono_linear_resampled(
@@ -273,6 +299,15 @@ private:
                 aligner_options_, aligner_assets_, runtime::require_model_contract("nyra_forced_aligner"));
         }
     }
+    // FuseAlign runs on the session's own backend and execution context.
+    void load_fusealign() {
+        if (fusealign_ == nullptr) {
+            const auto load_start = std::chrono::steady_clock::now();
+            fusealign_ = std::make_unique<fa::FuseAlignRuntime>(fusealign_assets_, execution_context(),
+                fusealign_weight_type_);
+            debug::timing_log_scalar("crisperwhisper.fusealign_load_ms", debug::elapsed_ms(load_start));
+        }
+    }
     void decode_chunk() {
         const auto span = chunks_.at(next_chunk_);
         std::string context;
@@ -327,7 +362,7 @@ private:
                 result_.text_output->text += ' ';
             }
             result_.text_output->text += word.text;
-            if (forced_timing_ && task_ == runtime::VoiceTaskKind::Asr) {
+            if ((forced_timing_ || fusealign_timing_) && task_ == runtime::VoiceTaskKind::Asr) {
                 committed_.push_back(word.start >= 0 ? CrisperWhisperWord{word.text, word.start + offset, word.end + offset}
                                                      : CrisperWhisperWord{word.text});
             }
@@ -443,6 +478,116 @@ private:
         }
         trace(debug::LogLevel::Info, "crisperwhisper", "forced alignment segments=" + std::to_string(segments.size()) +
             " aligned=" + std::to_string(aligned_segments) + " failed=" + std::to_string(failed_segments));
+        publish_word_timing(timed, method, "forced_aligner", language, segments.size(), failed_segments, true);
+        debug::timing_log_scalar("crisperwhisper.forced_alignment_ms", debug::elapsed_ms(align_start));
+    }
+    // Re-times `words` with FuseAlign (timing_method=fusealign) in non-overlapping runs of at most
+    // kFuseAlignSegmentSec of attention time and kFuseAlignSegmentBytes of tokens (plan_fusealign_segments). A run
+    // that fails keeps attention timings for its words; FuseAlign needs no language.
+    void apply_fusealign_alignment(const std::vector<CrisperWhisperWord> & words) {
+        const auto align_start = std::chrono::steady_clock::now();
+        const double duration = static_cast<double>(audio_.size()) / 16000;
+        std::vector<std::optional<std::string>> tokens;
+        tokens.reserve(words.size());
+        for (const auto & word : words) {
+            tokens.push_back(fusealign_token(word.text));
+        }
+        const auto segments = plan_fusealign_segments(words, tokens, duration, kFuseAlignSegmentSec,
+            kFuseAlignSegmentBytes);
+        load_fusealign();
+        std::vector<std::optional<std::vector<CrisperWhisperTimedWord>>> aligned(segments.size());
+        size_t aligned_segments = 0, failed_segments = 0;
+        for (size_t i = 0; i < segments.size(); ++i) {
+            try {
+                aligned[i] = fusealign_segment(words, tokens, segments[i]);
+                ++aligned_segments;
+            } catch (const std::exception & error) {
+                ++failed_segments;
+                std::ostringstream where;
+                where << std::fixed << std::setprecision(2) << segments[i].start << "-" << segments[i].end << " s";
+                trace(debug::LogLevel::Warning, "crisperwhisper", "FuseAlign failed at " + where.str() + " (" +
+                    error.what() + "); keeping attention timings for its " + std::to_string(segments[i].count) +
+                    " words");
+            }
+        }
+        if (mem_saver_) {
+            fusealign_.reset();
+        }
+        std::string method = "attention";
+        auto timed = retime_words(words, {});
+        if (aligned_segments > 0) {
+            timed = merge_aligned_segments(words, segments, aligned);
+            finish_fusealign_timing(timed, duration);
+            method = "fusealign";
+        }
+        trace(debug::LogLevel::Info, "crisperwhisper", "FuseAlign segments=" + std::to_string(segments.size()) +
+            " aligned=" + std::to_string(aligned_segments) + " failed=" + std::to_string(failed_segments));
+        publish_word_timing(timed, method, "fusealign", language_, segments.size(), failed_segments, false);
+        debug::timing_log_scalar("crisperwhisper.fusealign_ms", debug::elapsed_ms(align_start));
+    }
+    // One FuseAlign run: its words with a token, split on whitespace, aligned on the run's slice. A word the model
+    // places gets the span of its placed pieces and their lowest presence as confidence; the others keep their
+    // attention timing (merge_aligned_segments clamps them between their aligned neighbours).
+    std::vector<CrisperWhisperTimedWord> fusealign_segment(const std::vector<CrisperWhisperWord> & words,
+        const std::vector<std::optional<std::string>> & tokens, const CrisperWhisperAlignmentSegment & segment) {
+        std::vector<CrisperWhisperTimedWord> out(segment.count);
+        std::vector<std::string> pieces;
+        std::vector<size_t> owner;
+        for (size_t k = 0; k < segment.count; ++k) {
+            const auto & word = words[segment.first + k];
+            out[k].text = word.text;
+            out[k].start = word.start;
+            out[k].end = word.start < 0 ? word.start : word.end;
+            if (!tokens[segment.first + k]) {
+                continue;
+            }
+            for (auto & piece : fa::split_whitespace(*tokens[segment.first + k])) {
+                if (fa::is_wordy(piece)) {
+                    pieces.push_back(std::move(piece));
+                    owner.push_back(k);
+                }
+            }
+        }
+        const auto & hp = fusealign_assets_->hparams;
+        // Slice edges round down to a sample, as the validated pipeline (align_alt.py) cut them.
+        const auto first = std::clamp<int64_t>(static_cast<int64_t>(std::floor(segment.start * 16000)), 0,
+            static_cast<int64_t>(audio_.size()));
+        const auto last = std::clamp<int64_t>(static_cast<int64_t>(std::floor(segment.end * 16000)), first,
+            static_cast<int64_t>(audio_.size()));
+        if (pieces.empty() || last - first < hp.patch_window) {
+            return out;  // nothing to align, or under one audio patch: attention timings
+        }
+        if (static_cast<double>(last - first) > static_cast<double>(hp.max_seconds) * 16000 ||
+            fa::joined_text_bytes(pieces) > static_cast<size_t>(hp.max_text_bytes)) {
+            throw std::runtime_error("the run exceeds FuseAlign's single-forward limits");
+        }
+        const std::vector<float> slice(audio_.begin() + first, audio_.begin() + last);
+        const auto placed = fusealign_->forward(slice, pieces, hp.presence_threshold);
+        const double offset = static_cast<double>(first) / 16000;
+        for (size_t j = 0; j < pieces.size(); ++j) {
+            if (!placed.intervals[j]) {
+                continue;
+            }
+            auto & word = out[owner[j]];
+            const double start = placed.intervals[j]->first + offset;
+            const double end = placed.intervals[j]->second + offset;
+            if (!word.forced) {
+                word.forced = true;
+                word.start = start;
+                word.end = end;
+                word.confidence = placed.presence[j];
+            } else {
+                word.end = std::max(word.end, end);
+                word.confidence = std::min(word.confidence, placed.presence[j]);
+            }
+        }
+        return out;
+    }
+    // Replaces the result's word timestamps with `timed` and adds the crisperwhisper.word_timing.v1 output. Words
+    // timed by the aligner carry timing_source `source` and their confidence; nyra adds estimated, kind and phones.
+    void publish_word_timing(const std::vector<CrisperWhisperTimedWord> & timed, const std::string & method,
+        const std::string & source, const std::string & language, size_t segments, size_t failed_segments,
+        bool nyra_details) {
         result_.word_timestamps.clear();
         io::json::Value::Array items;
         for (const auto & word : timed) {
@@ -455,9 +600,11 @@ private:
                 {"word", io::json::Value::make_string(word.text)},
                 {"start", io::json::Value::make_number(round_ms(word.start))},
                 {"end", io::json::Value::make_number(round_ms(word.end))},
-                {"timing_source", io::json::Value::make_string(word.forced ? "forced_aligner" : "attention")},
+                {"timing_source", io::json::Value::make_string(word.forced ? source : "attention")},
             };
-            if (word.forced) {
+            if (word.forced && !nyra_details) {
+                item.emplace("confidence", io::json::Value::make_number(round_ms(word.confidence)));
+            } else if (word.forced) {
                 io::json::Value::Array phones;
                 for (const auto & phone : word.phones) {
                     phones.push_back(io::json::Value::make_object({
@@ -476,11 +623,10 @@ private:
         result_.custom_schema_output = runtime::CustomSchemaOutput{kWordTimingSchema, io::json::Value::make_object({
             {"timing_method", io::json::Value::make_string(method)},
             {"language", io::json::Value::make_string(language)},
-            {"alignment_segments", io::json::Value::make_number(static_cast<double>(segments.size()))},
+            {"alignment_segments", io::json::Value::make_number(static_cast<double>(segments))},
             {"failed_alignment_segments", io::json::Value::make_number(static_cast<double>(failed_segments))},
             {"words", io::json::Value::make_array(std::move(items))},
         })};
-        debug::timing_log_scalar("crisperwhisper.forced_alignment_ms", debug::elapsed_ms(align_start));
     }
     audio::AudioChunkSpan make_span(int64_t start) const {
         audio::AudioChunkSpan span;
@@ -501,6 +647,9 @@ private:
     std::shared_ptr<const nfa::NyraForcedAlignerAssets> aligner_assets_;
     runtime::SessionOptions aligner_options_;
     std::unique_ptr<nfa::NyraForcedAlignerSession> aligner_;
+    std::shared_ptr<const fa::FuseAlignAssets> fusealign_assets_;
+    std::unique_ptr<fa::FuseAlignRuntime> fusealign_;
+    assets::TensorStorageType fusealign_weight_type_ = assets::TensorStorageType::Native;
     assets::TensorStorageType weight_type_ = assets::TensorStorageType::Native;
     core::AttentionPreference attention_ = core::AttentionPreference::Auto;
     bool mem_saver_ = false;
@@ -514,13 +663,14 @@ private:
     std::vector<float> audio_;
     std::vector<audio::AudioChunkSpan> chunks_;
     std::vector<std::string> words_;
-    std::vector<CrisperWhisperWord> committed_;  // timing_method=forced_aligner: every committed word, input seconds
+    std::vector<CrisperWhisperWord> committed_;  // timing_method=forced_aligner/fusealign: every committed word, input seconds
     runtime::PartialTextPublisher publisher_;
     runtime::TaskResult result_;
     size_t next_chunk_ = 0;
     bool started_ = false;
     bool return_timestamps_ = false;
     bool forced_timing_ = false;
+    bool fusealign_timing_ = false;
     std::chrono::steady_clock::time_point start_time_;
 };
 

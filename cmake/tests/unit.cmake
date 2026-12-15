@@ -131,6 +131,8 @@ if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     if (MSVC)
         target_compile_options(crisperwhisper_forced_alignment_test PRIVATE /utf-8)
     endif()
+    # timing_method=fusealign: aligner tokens, run planning and the finishing pass
+    add_engine_test(crisperwhisper_fusealign_timing_test tests/crisperwhisper/fusealign_timing_test.cpp)
 endif()
 
 # ctc_host_decoder
