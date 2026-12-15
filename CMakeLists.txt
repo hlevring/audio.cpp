@@ -2849,6 +2849,18 @@ audiocpp_add_model(mms_forced_aligner
         engine::community_models::mms_forced_aligner::make_mms_forced_aligner_loader
 )
 
+audiocpp_add_model(fusealign
+    SOURCES
+        src/community_models/fusealign/assets.cpp
+        src/community_models/fusealign/network.cpp
+        src/community_models/fusealign/session.cpp
+        src/community_models/fusealign/words.cpp
+    INCLUDES
+        engine/community_models/fusealign/session.h
+    LOADERS
+        engine::community_models::fusealign::make_fusealign_loader
+)
+
 audiocpp_add_model(nyra_forced_aligner
     SOURCES
         src/community_models/nyra_forced_aligner/alignment.cpp
