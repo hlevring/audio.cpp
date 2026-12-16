@@ -103,6 +103,14 @@ void test_round_decimal() {
     require_time(nfa::round_decimal(2.675, 2), 2.67, "round(2.675, 2)");
     require_time(nfa::round_decimal(1.0000005, 6), 1.000001, "round(1.0000005, 6)");
     require_time(nfa::round_decimal(0.0015, 3), 0.002, "round(0.0015, 3)");
+    // The result is the double nearest the printed decimal, bit for bit (as Python's round gives).
+    require(nfa::round_decimal(35.2885, 3) == 35.288, "round(35.2885, 3) is exactly 35.288");
+    require(nfa::round_decimal(1234.5678912, 6) == 1234.567891, "round(1234.5678912, 6) is exactly 1234.567891");
+    require(nfa::round_decimal(-7.0625, 3) == -7.062, "round(-7.0625, 3) is exactly -7.062");
+    require(nfa::round_decimal(0.1 + 0.2, 6) == 0.3, "round(0.1 + 0.2, 6) is exactly 0.3");
+    require(std::signbit(nfa::round_decimal(-0.0001, 3)) && nfa::round_decimal(-0.0001, 3) == 0.0,
+            "round(-0.0001, 3) is -0.0");
+    require(nfa::round_decimal(42.0, 0) == 42.0, "round(42.0, 0) is exactly 42");
 }
 
 void test_word_keys() {

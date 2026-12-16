@@ -8,6 +8,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -693,6 +694,9 @@ void apply_boundary_correction(Alignment & alignment, const BoundaryCorrection &
 }
 
 double round_decimal(double value, int digits) {
+    if (digits < 0 || digits > 22) {
+        throw std::runtime_error("nyra forced aligner: unsupported rounding precision");
+    }
     if (!std::isfinite(value)) {
         return value;
     }
@@ -701,9 +705,28 @@ double round_decimal(double value, int digits) {
     if (printed.ec != std::errc()) {
         throw std::runtime_error("nyra forced aligner: cannot round a timestamp");
     }
-    double out = 0.0;
-    std::from_chars(buffer, printed.ptr, out);
-    return out;
+    // Read the printed decimal back as an integer over 10^digits. Both are exact doubles (below 2^53 and 10^22), so one
+    // IEEE division gives the double nearest the decimal, as std::from_chars would. Apple's libc++ has no
+    // std::from_chars for double, and std::strtod depends on the locale's decimal point.
+    constexpr std::uint64_t kExactLimit = std::uint64_t{1} << 53;
+    bool negative = false;
+    std::uint64_t mantissa = 0;
+    for (const char * c = buffer; c != printed.ptr; ++c) {
+        if (*c == '-') {
+            negative = true;
+        } else if (*c != '.') {
+            mantissa = mantissa * 10 + static_cast<std::uint64_t>(*c - '0');
+            if (mantissa > kExactLimit) {
+                throw std::runtime_error("nyra forced aligner: timestamp too large to round");
+            }
+        }
+    }
+    double scale = 1.0;
+    for (int i = 0; i < digits; ++i) {
+        scale *= 10.0;
+    }
+    const double out = static_cast<double>(mantissa) / scale;
+    return negative ? -out : out;
 }
 
 }  // namespace engine::community_models::nyra_forced_aligner
