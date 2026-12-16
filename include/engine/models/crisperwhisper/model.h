@@ -142,14 +142,14 @@ std::vector<CrisperWhisperAlignmentSegment> plan_fusealign_segments(const std::v
 // After merge_aligned_segments: a sound tag ([..]) left with attention timing gets at least 150 ms where its
 // neighbours leave room, then every word starts no earlier than the previous one ends.
 void finish_fusealign_timing(std::vector<CrisperWhisperTimedWord> & words, double duration);
-// Long-form seek planning (audio_chunk_mode=auto). Positions are 16 kHz samples of the input; word times are seconds
-// from the window start. Kept apart from the session so it can be checked on synthetic windows.
+// Long-form seek planning (audio_chunk_mode=auto and auto_overlap). Positions are 16 kHz samples of the input; word
+// times are seconds from the window start. Kept apart from the session so it can be checked on synthetic windows.
 struct CrisperWhisperSeekWindow {
     int64_t start = 0, samples = 0;     // the window decoded
     int64_t input_samples = 0;          // the whole recording
     int64_t window_samples = 480000;    // the full window length (audio_chunk_duration_sec)
-    int64_t overlap_samples = 64000;    // audio_chunk_overlap_sec: how far the next window reaches back into the
-                                        // committed audio; also caps the margin left to it at the window edge
+    int64_t overlap_samples = 64000;    // audio_chunk_overlap_sec: caps the margin left to the next window
+    bool reach_back = false;            // auto_overlap: next start is overlap_samples before the last kept word's end
     bool reached_eos = false;
     const std::vector<CrisperWhisperWord> * words = nullptr;
     const std::vector<uint8_t> * speech = nullptr;  // per 10 ms frame of the window: 1 where there is speech energy
